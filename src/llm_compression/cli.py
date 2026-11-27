@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -747,6 +748,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         result = dispatch[args.command](cfg)
     print(result)
+    if args.command == "prepare-data":
+        # Streaming FineWeb leaves fsspec/aiohttp worker threads alive, and CPython can
+        # abort with "PyGILState_Release ... finalizing" while tearing them down, turning
+        # a completed run into SIGABRT. The manifest is already written atomically, so
+        # skip interpreter finalization once the work is done.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
     return 0
 
 
