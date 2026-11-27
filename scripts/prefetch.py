@@ -36,6 +36,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Do not prefetch WikiText and lm-eval task datasets",
     )
+    parser.add_argument(
+        "--skip-data",
+        action="store_true",
+        help="Do not run FineWeb-Edu data preparation (enough for the teacher check)",
+    )
     parser.add_argument("--dry-run", action="store_true")
     return parser.parse_args()
 
@@ -185,6 +190,9 @@ def main() -> int:
     for override in args.overrides:
         command.extend(("--set", override))
 
+    if args.skip_data:
+        print("data preparation: skipped (--skip-data)")
+        return 0
     print(f"data preparation: {printable(command)}")
     if not args.dry_run:
         subprocess.run(command, cwd=REPO_ROOT, env=env, check=True)

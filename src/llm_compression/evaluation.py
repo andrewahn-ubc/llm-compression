@@ -180,6 +180,79 @@ def evaluate_perplexity(
         return math.inf
 
 
+def sliding_window_perplexity(
+    model: nn.Module,
+    input_ids: torch.Tensor,
+    *,
+    max_length: int,
+    stride: int,
+    device: str | torch.device | None = None,
+) -> dict[str, Any]:
+    """Perplexity of one long token stream with the standard HF sliding-window recipe.
+
+    Windows of up to ``max_length`` tokens start every ``stride`` tokens. Only the
+    tokens not already scored by the previous window are scored, so each token is
+    predicted exactly once (except the very first, which has no context).
+    ``stride == max_length`` gives non-overlapping windows. This is deliberately
+    independent of the shard-based :func:`evaluate_perplexity`, so the two can be
+    used to cross-check each other and to reproduce published protocols.
+    """
+
+    if input_ids.ndim == 2:
+        if input_ids.shape[0] != 1:
+            raise ValueError("sliding_window_perplexity expects a single token stream")
+        input_ids = input_ids[0]
+    if input_ids.ndim != 1:
+        raise ValueError("input_ids must be a 1-D token stream")
+    if max_length < 2 or stride < 1 or stride > max_length:
+        raise ValueError("Require max_length >= 2 and 1 <= stride <= max_length")
+    total_length = int(input_ids.shape[0])
+    if total_length < 2:
+        raise ValueError("Need at least two tokens")
+
+    target_device = _infer_device(model, device)
+    was_training = model.training
+    model.eval()
+    total_nll = 0.0
+    total_tokens = 0
+    windows = 0
+    previous_end = 0
+    try:
+        with torch.inference_mode():
+            for begin in range(0, total_length, stride):
+                end = min(begin + max_length, total_length)
+                new_tokens = end - previous_end
+                window = input_ids[begin:end].unsqueeze(0).to(target_device)
+                logits = _extract_logits(model(input_ids=window, use_cache=False))
+                # logits[t] predicts window[t + 1]; score only targets in the new region,
+                # and never the window's first token (it has no in-window context).
+                first_target = max(window.shape[1] - new_tokens, 1)
+                targets = window[0, first_target:]
+                predictions = logits[0, first_target - 1 : -1, :]
+                if targets.numel():
+                    total_nll += float(
+                        F.cross_entropy(predictions.float(), targets, reduction="sum").cpu()
+                    )
+                    total_tokens += int(targets.numel())
+                windows += 1
+                previous_end = end
+                if end == total_length:
+                    break
+    finally:
+        model.train(was_training)
+
+    mean_nll = total_nll / total_tokens
+    return {
+        "perplexity": math.exp(mean_nll) if mean_nll < 700 else math.inf,
+        "mean_nll": mean_nll,
+        "scored_tokens": total_tokens,
+        "total_tokens": total_length,
+        "windows": windows,
+        "max_length": max_length,
+        "stride": stride,
+    }
+
+
 def count_parameters(model: nn.Module, trainable_only: bool = False) -> int:
     """Count unique model parameters (optionally only trainable parameters)."""
 

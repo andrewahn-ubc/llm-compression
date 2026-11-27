@@ -17,6 +17,8 @@ Options:
   --stage2-chunks N      One merge group per job (default: 14)
   --stage3-chunks N      At most 250 global steps per job (default: 12; 0 skips)
   --set KEY=VALUE        Apply an override to every stage; repeatable
+  --teacher-only         Only evaluate the original model and compare it against
+                         evaluation.reference_file (scale ladder step 0)
   --dry-run              Print the job commands without submitting or running them
   -h, --help             Show this help
 USAGE
@@ -31,6 +33,7 @@ stage1_chunks=5
 stage2_chunks=14
 stage3_chunks=12
 dry_run=0
+teacher_only=0
 global_overrides=()
 global_override_count=0
 
@@ -87,6 +90,10 @@ while (($#)); do
       ;;
     --dry-run)
       dry_run=1
+      shift
+      ;;
+    --teacher-only)
+      teacher_only=1
       shift
       ;;
     -h|--help)
@@ -186,7 +193,36 @@ submit_job() {
   fi
 }
 
+finish() {
+  if [[ "${cluster}" == "local" ]]; then
+    if ((dry_run)); then
+      echo "local pipeline: ${dry_counter} jobs (dry run)"
+    else
+      echo "local pipeline complete: ${dry_counter} jobs"
+    fi
+  else
+    echo "pipeline tail: ${last_job_id}"
+  fi
+}
+
 previous=""
+if ((teacher_only)); then
+  # Step 0: the unmodified teacher through the students' evaluation path, plus an
+  # independent WikiText perplexity at published protocols, then the comparison.
+  # Needs no FineWeb data, so it can run before (or in parallel with) prefetching it.
+  submit_job evaldata prepare-eval-data "${previous}"
+  previous="${last_job_id}"
+  for component in perplexity reference_perplexity harness_commonsense harness_mmlu; do
+    submit_job "teacher-${component}" evaluate "${previous}" \
+      "runtime.model_path=__teacher__" \
+      "evaluation.output_subdir=teacher" \
+      "evaluation.component=${component}"
+    previous="${last_job_id}"
+  done
+  submit_job teacher-reference-check check-reference "${previous}"
+  finish
+  exit 0
+fi
 submit_job prepare prepare-data "${previous}"
 previous="${last_job_id}"
 submit_job evaldata prepare-eval-data "${previous}"
@@ -253,12 +289,4 @@ if ((stage3_chunks)); then
     previous="${last_job_id}"
   done
 fi
-if [[ "${cluster}" == "local" ]]; then
-  if ((dry_run)); then
-    echo "local pipeline: ${dry_counter} jobs (dry run)"
-  else
-    echo "local pipeline complete: ${dry_counter} jobs"
-  fi
-else
-  echo "pipeline tail: ${last_job_id}"
-fi
+finish

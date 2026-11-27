@@ -19,6 +19,7 @@ from .evaluation import (
     evaluate_perplexity,
     generate_records,
     parameter_counts,
+    sliding_window_perplexity,
     summarize_proposal_benchmarks,
     write_generation_records,
     write_lm_eval_config,
@@ -61,6 +62,62 @@ def environment_record() -> dict[str, Any]:
     return record
 
 
+DEFAULT_REFERENCE_WINDOWS: tuple[tuple[int, int], ...] = (
+    # (max_length, stride): our shard protocol, Qwen3-quantization-study protocol
+    # (2048, non-overlapping), and XMerge's protocol (2048 context, stride 512).
+    (512, 512),
+    (2048, 2048),
+    (2048, 512),
+)
+
+
+def _reference_perplexity(
+    model: torch.nn.Module,
+    tokenizer_name_or_path: str,
+    model_revision: str | None,
+    local_files_only: bool,
+    device: str,
+    settings: Mapping[str, Any],
+) -> dict[str, Any]:
+    """WikiText-2 perplexity via the standard HF recipe, independent of our shards.
+
+    The raw split is joined with blank lines (``"\\n\\n".join``) and tokenized once,
+    the same way the Hugging Face perplexity guide and most compression papers do it.
+    """
+
+    from datasets import load_dataset
+
+    dataset_name = str(settings.get("dataset_name", "wikitext"))
+    dataset_config = settings.get("dataset_config", "wikitext-2-raw-v1")
+    split = str(settings.get("split", "test"))
+    windows = settings.get("windows")
+    if windows is None:
+        pairs = list(DEFAULT_REFERENCE_WINDOWS)
+    else:
+        pairs = [(int(item["max_length"]), int(item["stride"])) for item in windows]
+    tokenizer = load_tokenizer(
+        tokenizer_name_or_path,
+        revision=model_revision,
+        local_files_only=local_files_only,
+    )
+    dataset = load_dataset(dataset_name, dataset_config, split=split)
+    text = "\n\n".join(dataset["text"])
+    input_ids = tokenizer(text, return_tensors="pt", add_special_tokens=False)["input_ids"][0]
+    results = [
+        sliding_window_perplexity(
+            model, input_ids, max_length=max_length, stride=stride, device=device
+        )
+        for max_length, stride in pairs
+    ]
+    return {
+        "dataset": f"{dataset_name}/{dataset_config}",
+        "split": split,
+        "join": "\\n\\n",
+        "dtype": str(next(model.parameters()).dtype).replace("torch.", ""),
+        "results": results,
+    }
+
+
 def run_evaluation(
     *,
     model_name_or_path: str | Path,
@@ -82,6 +139,7 @@ def run_evaluation(
     max_new_tokens: int,
     speed_warmup: int,
     speed_repetitions: int,
+    reference_perplexity: Mapping[str, Any] | None = None,
 ) -> Path:
     """Run one evaluation shard or all evaluation components."""
 
@@ -94,6 +152,7 @@ def run_evaluation(
         "generation",
         "speed",
         "summarize",
+        "reference_perplexity",
     }
     if component not in allowed:
         raise ValueError(f"component must be one of {sorted(allowed)}")
@@ -101,7 +160,13 @@ def run_evaluation(
     output.mkdir(parents=True, exist_ok=True)
     _dump(output / "environment.json", environment_record())
 
-    needs_model = component in {"all", "perplexity", "generation", "speed"}
+    needs_model = component in {
+        "all",
+        "perplexity",
+        "generation",
+        "speed",
+        "reference_perplexity",
+    }
     model = None
     tokenizer = None
     if needs_model:
@@ -134,6 +199,21 @@ def run_evaluation(
                 "perplexity": perplexity,
                 "num_sequences": len(dataset),
             },
+        )
+
+    if component == "reference_perplexity":
+        # Not part of "all": this is the teacher reference check, not a student metric.
+        assert model is not None
+        _dump(
+            output / "reference_perplexity.json",
+            _reference_perplexity(
+                model,
+                tokenizer_name_or_path,
+                model_revision,
+                local_files_only,
+                device,
+                dict(reference_perplexity or {}),
+            ),
         )
 
     if component in {"all", "harness", "harness_commonsense", "harness_mmlu"}:

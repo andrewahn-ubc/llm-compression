@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -23,6 +24,7 @@ from .data import (
 from .evaluate_runner import run_evaluation
 from .lora import DEFAULT_QWEN_TARGET_MODULES, run_lora_recovery
 from .modeling import load_causal_lm
+from .reference import check_teacher_reference, format_reference_report, load_reference
 from .training import run_stage1, run_stage2, run_stage3
 
 
@@ -39,6 +41,7 @@ def _parser() -> argparse.ArgumentParser:
         "baseline",
         "lora-recovery",
         "evaluate",
+        "check-reference",
         "plan",
     )
     for command in commands:
@@ -90,11 +93,34 @@ def _model_cache_key(cfg: ExperimentConfig) -> str:
     return f"{readable}-{digest}"
 
 
+def _training_data_cache_key(cfg: ExperimentConfig) -> str:
+    """Cache key for training-data-dependent caches (FineWeb shards, teacher boundaries).
+
+    ``data.cache_tag`` namespaces these caches so reduced-scale runs (smoke, pilot) with
+    different split sizes cannot collide with the full-scale cache, which would otherwise
+    fail the manifest checks. Untagged runs keep the original model-only key.
+    """
+
+    key = _model_cache_key(cfg)
+    tag = cfg.data.extra.get("cache_tag")
+    if tag is None or tag == "":
+        return key
+    tag = str(tag)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", tag):
+        raise ConfigError("data.cache_tag may contain only letters, digits, '.', '_' and '-'")
+    return f"{key}--{tag}"
+
+
 def _teacher_cache_root(cfg: ExperimentConfig) -> Path:
-    return _cache_root(cfg) / "teacher_boundaries" / _model_cache_key(cfg)
+    return _cache_root(cfg) / "teacher_boundaries" / _training_data_cache_key(cfg)
 
 
 def _token_data_root(cfg: ExperimentConfig) -> Path:
+    return _data_root(cfg) / _training_data_cache_key(cfg)
+
+
+def _eval_data_root(cfg: ExperimentConfig) -> Path:
+    # WikiText shards do not depend on the training-data scale, so every tier shares them.
     return _data_root(cfg) / _model_cache_key(cfg)
 
 
@@ -145,7 +171,7 @@ def _prepare_eval_data(cfg: ExperimentConfig) -> Path:
     evaluation = _evaluation(cfg)
     perplexity = dict(evaluation.get("perplexity", {}))
     return prepare_evaluation_shards(
-        output_dir=_token_data_root(cfg) / "wikitext2",
+        output_dir=_eval_data_root(cfg) / "wikitext2",
         tokenizer_name=cfg.model.name_or_path,
         tokenizer_revision=cfg.model.revision,
         dataset_name=str(perplexity.get("dataset_name", "wikitext")),
@@ -616,7 +642,7 @@ def _evaluate(cfg: ExperimentConfig) -> Path:
         attn_implementation=cfg.model.attn_implementation,
         output_dir=output_dir,
         component=component,
-        wikitext_manifest=_token_data_root(cfg) / "wikitext2" / "manifest.json",
+        wikitext_manifest=_eval_data_root(cfg) / "wikitext2" / "manifest.json",
         wikitext_split=str(perplexity.get("split", "test")),
         perplexity_batch_size=int(perplexity.get("batch_size", 2)),
         harness_batch_size=values.get("batch_size", "auto"),
@@ -626,7 +652,41 @@ def _evaluate(cfg: ExperimentConfig) -> Path:
         max_new_tokens=int(values.get("max_new_tokens", 64)),
         speed_warmup=int(values.get("speed_warmup", 3)),
         speed_repetitions=int(values.get("speed_repetitions", 10)),
+        reference_perplexity=values.get("reference_perplexity"),
     )
+
+
+def _check_reference(cfg: ExperimentConfig) -> Path:
+    """Compare the teacher evaluation against published reference numbers.
+
+    Reads ``evaluation/teacher`` of this run and the YAML named by
+    ``evaluation.reference_file``; writes ``reference_check.json`` next to it.
+    Raises when any metric is outside its failure band, so the job (and a local
+    launcher) stops before compute is spent on compression runs.
+    """
+
+    values = _evaluation(cfg)
+    reference_file = values.get("reference_file")
+    if not reference_file:
+        raise ConfigError("evaluation.reference_file must name a reference YAML")
+    reference_path = Path(str(reference_file))
+    if not reference_path.is_absolute():
+        reference_path = Path(__file__).resolve().parents[2] / reference_path
+    teacher_dir = _run_dir(cfg) / "evaluation" / "teacher"
+    report = check_teacher_reference(
+        teacher_dir,
+        load_reference(reference_path),
+        model_name_or_path=cfg.model.name_or_path,
+    )
+    path = teacher_dir / "reference_check.json"
+    atomic_json_dump(report, path)
+    print(format_reference_report(report))
+    if report["status"] == "fail":
+        raise SystemExit(
+            f"Teacher reference check failed; see {path}. Fix the evaluation setup "
+            "before running compression experiments."
+        )
+    return path
 
 
 def _plan(cfg: ExperimentConfig) -> Path:
@@ -679,6 +739,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "stage3": _stage3,
         "lora-recovery": _lora_recovery,
         "evaluate": _evaluate,
+        "check-reference": _check_reference,
         "plan": _plan,
     }
     if args.command == "baseline":

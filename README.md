@@ -73,6 +73,41 @@ ten-block context target separately so artifacts cannot collide:
 Stage 1 records whether the threshold grid reached the requested depth exactly. All downstream
 baselines consume that realized layout and enforce the same number of removed blocks.
 
+## Scale ladder: verify small, then scale up
+
+`scripts/scale_ladder.sh` runs the experiment in four tiers, each one justifying the next.
+Every tier has its own `run_name` and `data.cache_tag`, so tiers never share run directories
+or FineWeb/teacher caches. `show TIER` prints a tier's overrides, and `--dry-run` works as usual.
+
+| Tier | What it runs | What it tells you |
+| --- | --- | --- |
+| `teacher` | Original model through the student evaluation path, an independent WikiText perplexity at published protocols, then `check-reference` | The evaluation setup reproduces published numbers ([configs/reference/qwen3_0_6b.yaml](configs/reference/qwen3_0_6b.yaml)) |
+| `smoke` | Whole pipeline with 256-sequence splits, one threshold, 10-step probes, 20/30 Stage 2/3 steps, `evaluation.limit=50` | Everything runs end to end; numbers are meaningless |
+| `pilot` | Full-scale Stage 1, ~20% of the recovery data and steps, full evaluation; `baselines pilot` adds equal-depth baselines with the same recovery | First readable result: does the method beat naive drop and SWM? |
+| `full` | `configs/main.yaml` unchanged | Final numbers; then ablations and Qwen3-1.7B |
+
+```bash
+scripts/scale_ladder.sh prefetch teacher           # model + eval data only (needs network)
+scripts/scale_ladder.sh run teacher --cluster local
+
+scripts/scale_ladder.sh prefetch smoke
+scripts/scale_ladder.sh run smoke --cluster local
+scripts/scale_ladder.sh baselines smoke --cluster local   # optional: exercise baseline code paths
+
+scripts/scale_ladder.sh prefetch pilot
+scripts/scale_ladder.sh run pilot --cluster narval --dry-run
+scripts/scale_ladder.sh baselines pilot --cluster narval --dry-run
+```
+
+On a cluster, run `prefetch` on the login node and pass `--cluster narval|fir` (and
+`--account`) to `run` and `baselines`; local runs need no account.
+
+The teacher check compares plain `acc` against an FP16 Qwen3 quantization study
+(arXiv:2505.02214, Table 2) and WikiText-2 perplexity against two published protocols
+(2048 non-overlapping; XMerge's 2048 context with stride 512). It passes within 2 accuracy
+points or 5% perplexity, warns within twice that, and otherwise fails and stops the
+launcher. The results land in `evaluation/teacher/reference_check.json`.
+
 ## Running on a local GPU
 
 The same launchers run on a workstation GPU (for example an RTX 4090) with `--cluster local`.

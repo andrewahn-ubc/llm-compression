@@ -119,6 +119,8 @@ evaluation:
   five_shot_tasks:
     - mmlu
   batch_size: auto
+  # Published teacher scores for `check-reference` (scale ladder step 0).
+  reference_file: configs/reference/qwen3_0_6b.yaml
   measures:
     - accuracy
     - perplexity

@@ -1,0 +1,59 @@
+# Published scores for the original (uncompressed) Qwen/Qwen3-0.6B, used by
+# `llm-compression check-reference` (step 0 of scripts/scale_ladder.sh).
+#
+# Accuracies are percentages; lm-eval reports fractions and the checker scales them.
+# Only compare like with like: each entry names the lm-eval metric and the protocol it
+# was published under. Entries with `value: null` are reported but not compared.
+model: Qwen/Qwen3-0.6B
+
+sources:
+  qwen3_quant:
+    citation: >-
+      Zheng et al., An Empirical Study of Qwen3 Quantization, arXiv:2505.02214,
+      Table 2 (post-trained Qwen3 models), 0.6B FP16 row
+    protocol: >-
+      Zero-shot PIQA/ARC-E/ARC-C/HellaSwag/WinoGrande/BoolQ, 5-shot MMLU, WikiText-2
+      perplexity at sequence length 2048. Harness version, acc vs acc_norm and window
+      overlap are not stated. HellaSwag 37.6 is only consistent with plain acc
+      (acc_norm is ~10 points higher at this size), so every task is compared on acc.
+  xmerge:
+    citation: >-
+      Hu and Ramachandran, XMerge, arXiv:2609.02083, Table 2, Qwen3-0.6B dense row
+    protocol: >-
+      WikiText-2 test, sliding window with max length 2048 and stride 512, float16.
+      Its CORE score (nanochat, 22 tasks, mixed shots) and zero-shot MMLU (0.320) use a
+      different protocol from ours and are not compared.
+
+tolerance:
+  accuracy_points: 2.0             # pass within 2 points, warn within 4, else fail
+  perplexity_relative: 0.05        # pass within 5%, warn within 10%, else fail
+  internal_perplexity_relative: 0.10
+
+accuracy:
+  - {task: boolq, metric: acc, shots: 0, value: 63.9, source: qwen3_quant}
+  - {task: piqa, metric: acc, shots: 0, value: 67.3, source: qwen3_quant}
+  - {task: hellaswag, metric: acc, shots: 0, value: 37.6, source: qwen3_quant}
+  - {task: winogrande, metric: acc, shots: 0, value: 56.2, source: qwen3_quant}
+  - {task: arc_easy, metric: acc, shots: 0, value: 60.8, source: qwen3_quant}
+  - {task: arc_challenge, metric: acc, shots: 0, value: 31.7, source: qwen3_quant}
+  - {task: mmlu, metric: acc, shots: 5, value: 47.1, source: qwen3_quant}
+  # Metrics our summaries actually use (acc_norm) and OpenBookQA have no published
+  # reference for this checkpoint; they are printed so the teacher row is on record.
+  - {task: openbookqa, metric: acc_norm, shots: 0, value: null, note: no published value}
+  - {task: piqa, metric: acc_norm, shots: 0, value: null, note: metric used in summaries}
+  - {task: hellaswag, metric: acc_norm, shots: 0, value: null, note: metric used in summaries}
+  - {task: arc_easy, metric: acc_norm, shots: 0, value: null, note: metric used in summaries}
+  - {task: arc_challenge, metric: acc_norm, shots: 0, value: null, note: metric used in summaries}
+
+perplexity:
+  - max_length: 2048
+    stride: 2048
+    value: 20.9
+    source: qwen3_quant
+    note: overlap not stated; non-overlapping windows assumed
+  - max_length: 2048
+    stride: 512
+    value: 18.29
+    dtype: float16
+    source: xmerge
+  - {max_length: 512, stride: 512, value: null, note: our training/eval window; on record only}
