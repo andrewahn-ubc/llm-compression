@@ -99,6 +99,10 @@ scripts/scale_ladder.sh run pilot --cluster narval --dry-run
 scripts/scale_ladder.sh baselines pilot --cluster narval --dry-run
 ```
 
+`scripts/ladder_report.py smoke|pilot|full` gathers the tier's teacher, main-run and
+baseline evaluations into one Markdown table (perplexity, seven-task and relative
+accuracy, MMLU, parameters) and can be run while jobs are still pending.
+
 On a cluster, run `prefetch` on the login node and pass `--cluster narval|fir` (and
 `--account`) to `run` and `baselines`; local runs need no account.
 
