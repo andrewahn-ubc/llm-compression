@@ -23,6 +23,9 @@ MODEL_PREFIX = "qwen3_0_6b"
 RUN_NAMES = {
     "smoke": f"{MODEL_PREFIX}_smoke",
     "pilot": f"{MODEL_PREFIX}_pilot",
+    # 6-layer pilot (scripts/pilot6.sh, RESULTS/05): one run per Stage 1 acceptance criterion.
+    "pilot6_mixed": f"{MODEL_PREFIX}_pilot6_mixed",
+    "pilot6_teacher": f"{MODEL_PREFIX}_pilot6_teacher",
     "full": f"{MODEL_PREFIX}_probe_merge",
 }
 BASELINE_ORDER = ("naive_drop", "swm", "xmerge", "drop_control")
