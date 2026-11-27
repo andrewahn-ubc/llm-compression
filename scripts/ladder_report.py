@@ -152,8 +152,8 @@ def tier_rows(tier: str, output_root: Path) -> tuple[list[dict[str, Any]], dict[
         "exact_budget_match": selection.get("exact_budget_match"),
         "merged_spans": [
             [span["start"], span["end"]]
-            for span in layout.get("decisions", [])
-            if span.get("accepted")
+            for span in layout.get("spans", [])
+            if span["end"] - span["start"] > 1
         ],
         "threshold_candidates": [
             {"threshold": item["threshold"], "removed_layers": item["removed_layers"]}
