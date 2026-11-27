@@ -65,7 +65,11 @@ case "${tier}" in
       "data.local_validation_sequences=32"
       "data.global_train_sequences=256"
       "data.global_validation_sequences=32"
-      "stage1.threshold_grid=[0.15]"
+      # 10-step probes reach relative errors of ~0.3-1.0 on Qwen3-0.6B, so the default
+      # 0.15 threshold accepts nothing and Stage 2 would never merge. 0.45 forces
+      # several late-layer merges so the merge/reconstruction path is exercised.
+      "stage1.threshold_grid=[0.45]"
+      "stage1.threshold=0.45"
       "stage1.probe_steps=10"
       "stage2.steps_per_group=20"
       "stage2.eval_every=10"
