@@ -10,7 +10,7 @@ The implementation covers the full experimental chain:
 | Experiment component | Implementation |
 | --- | --- |
 | Data | Disjoint FineWeb-Edu `sample-10BT` slices, 512-token sequences, 32,047,104 tokens total |
-| Stage 1 | Front-to-back greedy groups, first 2/last 1 protected, size 2–4, SWM initialization, 50-step mixed-input probes, held-out threshold search |
+| Stage 1 | Front-to-back greedy groups, first 2/last 1 protected, size 2–4, SWM initialization, 300-step mixed-input probes at `1e-4`, held-out threshold search |
 | Stage 2 | Network-order local reconstruction, only the merged block trainable, scheduled 1.0→0.5 mixture by default, held-out early stopping |
 | Stage 3 | Token-level logit KL at temperature 1, 3,000 steps, gradient checkpointing, 8-bit Adam, held-out KL early stopping |
 | Baselines | Teacher, same-span naive drop, SWM, XMerge reconstruction, and trained drop control; matched recovery variants are available |
