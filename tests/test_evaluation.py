@@ -210,6 +210,13 @@ def test_lm_eval_command_is_shell_safe_argv_and_keeps_shot_count() -> None:
     )
     assert "--log_samples" in command
 
+    module_command = build_lm_eval_command(
+        config,
+        executable=("/venv/bin/python", "-m", "lm_eval"),
+    )
+    assert module_command[:3] == ["/venv/bin/python", "-m", "lm_eval"]
+    assert module_command[module_command.index("--tasks") + 1] == "boolq,piqa"
+
 
 def test_default_lm_eval_configs_separate_zero_shot_and_five_shot_runs(tmp_path) -> None:
     commonsense, mmlu = default_lm_eval_configs(

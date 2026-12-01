@@ -58,6 +58,17 @@ Remove `--dry-run` to submit. Every GPU job requests `01:00:00` and receives a p
 signal five minutes before the limit. Stages 2, 3, and LoRA recovery checkpoint and resume;
 Stage 1 is split one threshold value per job.
 
+If training is complete but an evaluation component fails, resubmit only the evaluation
+chain after fixing the cause:
+
+```bash
+./scripts/submit_pipeline.sh \
+  --cluster narval \
+  --account def-krallen \
+  --config configs/main.yaml \
+  --evaluation-only
+```
+
 The main config targets six removed blocks (about 20% of Qwen3-0.6B's 28 blocks). Run the
 ten-block context target separately so artifacts cannot collide:
 

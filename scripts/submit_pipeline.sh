@@ -16,6 +16,7 @@ Options:
   --stage1-chunks N      At most one threshold scan per job (default: 5)
   --stage2-chunks N      One merge group per job (default: 14)
   --stage3-chunks N      At most 250 global steps per job (default: 12; 0 skips)
+  --evaluation-only      Submit only teacher, Stage 2, and Stage 3 evaluations
   --set KEY=VALUE        Apply an override to every stage; repeatable
   --dry-run              Print the job commands without submitting or running them
   -h, --help             Show this help
@@ -31,6 +32,7 @@ stage1_chunks=5
 stage2_chunks=14
 stage3_chunks=12
 dry_run=0
+evaluation_only=0
 global_overrides=()
 global_override_count=0
 
@@ -87,6 +89,10 @@ while (($#)); do
       ;;
     --dry-run)
       dry_run=1
+      shift
+      ;;
+    --evaluation-only)
+      evaluation_only=1
       shift
       ;;
     -h|--help)
@@ -188,35 +194,37 @@ submit_job() {
 }
 
 previous=""
-submit_job prepare prepare-data "${previous}"
-previous="${last_job_id}"
-submit_job evaldata prepare-eval-data "${previous}"
-previous="${last_job_id}"
-submit_job teacher cache-teacher "${previous}"
-previous="${last_job_id}"
-for ((chunk = 0; chunk < stage1_chunks; chunk++)); do
-  submit_job "stage1-$((chunk + 1))" stage1 "${previous}" \
-    "runtime.chunk_index=${chunk}" \
-    "runtime.num_chunks=${stage1_chunks}" \
-    "runtime.max_thresholds_this_job=1"
+if ((!evaluation_only)); then
+  submit_job prepare prepare-data "${previous}"
   previous="${last_job_id}"
-done
+  submit_job evaldata prepare-eval-data "${previous}"
+  previous="${last_job_id}"
+  submit_job teacher cache-teacher "${previous}"
+  previous="${last_job_id}"
+  for ((chunk = 0; chunk < stage1_chunks; chunk++)); do
+    submit_job "stage1-$((chunk + 1))" stage1 "${previous}" \
+      "runtime.chunk_index=${chunk}" \
+      "runtime.num_chunks=${stage1_chunks}" \
+      "runtime.max_thresholds_this_job=1"
+    previous="${last_job_id}"
+  done
 
-for ((chunk = 0; chunk < stage2_chunks; chunk++)); do
-  submit_job "stage2-$((chunk + 1))" stage2 "${previous}" \
-    "runtime.chunk_index=${chunk}" \
-    "runtime.num_chunks=${stage2_chunks}" \
-    "runtime.max_groups_this_job=1"
-  previous="${last_job_id}"
-done
+  for ((chunk = 0; chunk < stage2_chunks; chunk++)); do
+    submit_job "stage2-$((chunk + 1))" stage2 "${previous}" \
+      "runtime.chunk_index=${chunk}" \
+      "runtime.num_chunks=${stage2_chunks}" \
+      "runtime.max_groups_this_job=1"
+    previous="${last_job_id}"
+  done
 
-for ((chunk = 0; chunk < stage3_chunks; chunk++)); do
-  submit_job "stage3-$((chunk + 1))" stage3 "${previous}" \
-    "runtime.chunk_index=${chunk}" \
-    "runtime.num_chunks=${stage3_chunks}" \
-    "runtime.max_steps_this_job=250"
-  previous="${last_job_id}"
-done
+  for ((chunk = 0; chunk < stage3_chunks; chunk++)); do
+    submit_job "stage3-$((chunk + 1))" stage3 "${previous}" \
+      "runtime.chunk_index=${chunk}" \
+      "runtime.num_chunks=${stage3_chunks}" \
+      "runtime.max_steps_this_job=250"
+    previous="${last_job_id}"
+  done
+fi
 
 evaluation_components=(
   perplexity

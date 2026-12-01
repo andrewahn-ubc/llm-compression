@@ -432,7 +432,7 @@ def _serialize_model_args(model_args: str | Mapping[str, Any]) -> str:
 
 def build_lm_eval_command(
     config: LmEvalConfig | Mapping[str, Any],
-    executable: str = "lm_eval",
+    executable: str | Sequence[str] = "lm_eval",
 ) -> list[str]:
     """Build a shell-safe argv list for lm-evaluation-harness."""
 
@@ -451,8 +451,13 @@ def build_lm_eval_command(
                 else tuple(values["extra_args"])
             )
         config = LmEvalConfig(**values)
+    executable_prefix = (
+        [executable] if isinstance(executable, str) else [str(part) for part in executable]
+    )
+    if not executable_prefix:
+        raise ValueError("lm-eval executable prefix cannot be empty")
     command = [
-        executable,
+        *executable_prefix,
         "--model",
         config.model,
         "--model_args",

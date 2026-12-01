@@ -72,6 +72,7 @@ venv_path="${LLMC_VENV:-${repo_root}/.venv}"
   exit 1
 }
 python_bin="${venv_path}/bin/python"
+export PATH="${venv_path}/bin:${PATH}"
 
 if ! "${python_bin}" -c \
   'import pyarrow; assert int(pyarrow.__version__.split(".")[0]) >= 21' >/dev/null 2>&1; then

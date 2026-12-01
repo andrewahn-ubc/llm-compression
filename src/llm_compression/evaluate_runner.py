@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
@@ -154,7 +155,10 @@ def run_evaluation(
             selected = selected[1:]
         for index, config in selected:
             write_lm_eval_config(config, output / "lm_eval" / f"invocation-{index}.json")
-            command = build_lm_eval_command(config)
+            command = build_lm_eval_command(
+                config,
+                executable=(sys.executable, "-m", "lm_eval"),
+            )
             completed = subprocess.run(command, check=False)
             if completed.returncode != 0:
                 raise RuntimeError(f"lm-eval failed with exit code {completed.returncode}: {command}")
