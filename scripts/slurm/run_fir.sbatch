@@ -13,6 +13,12 @@
 #SBATCH --error=logs/slurm/%x-%j.err
 
 set -euo pipefail
-script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="${LLMC_REPO_ROOT:-${PWD}}"
+run_stage="${repo_root}/scripts/run_stage.sh"
+[[ -x "${run_stage}" ]] || {
+  echo "run_stage.sh not found or not executable: ${run_stage}" >&2
+  echo "Submit from the repository root or set LLMC_REPO_ROOT." >&2
+  exit 1
+}
 export LLMC_CLUSTER=fir
-exec "${script_dir}/../run_stage.sh" "$@"
+exec "${run_stage}" "$@"

@@ -233,11 +233,15 @@ wrapper:
 
 ```bash
 mkdir -p logs/slurm
-sbatch --account=def-krallen \
+sbatch --account=def-krallen --chdir="$(pwd -P)" \
   scripts/slurm/run_narval.sbatch \
   baseline configs/main.yaml \
   --set baseline.method=swm
 ```
+
+Run this from the repository root. Slurm executes a private spool copy of a batch
+script, so the wrappers resolve `run_stage.sh` from the submitted repository path,
+not from the batch script's runtime location.
 
 The command above intentionally uses the completed main run because equal-compression
 baselines consume its selected Stage 1 layout. The baseline and ablation sweep launchers

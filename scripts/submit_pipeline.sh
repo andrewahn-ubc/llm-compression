@@ -155,6 +155,7 @@ submit_job() {
     "--chdir=${repo_root}"
     --time=01:00:00
     --signal=B:USR1@300
+    "--export=ALL,LLMC_REPO_ROOT=${repo_root}"
   )
   if [[ -n "${dependency}" ]]; then
     sbatch_command+=("--dependency=afterok:${dependency}")
