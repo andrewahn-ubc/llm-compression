@@ -78,6 +78,8 @@ def run_evaluation(
     perplexity_batch_size: int,
     harness_batch_size: str | int,
     harness_limit: int | float | None,
+    commonsense_tasks: Sequence[str] | None,
+    mmlu_tasks: Sequence[str] | None,
     teacher_harness_results: str | Path | None,
     prompts: Sequence[str],
     max_new_tokens: int,
@@ -141,6 +143,8 @@ def run_evaluation(
         configs = default_lm_eval_configs(
             model_name_or_path,
             output / "lm_eval",
+            commonsense_tasks=commonsense_tasks,
+            mmlu_tasks=mmlu_tasks,
             tokenizer_name_or_path=tokenizer_name_or_path,
             revision=model_revision,
             device=device,
@@ -154,7 +158,15 @@ def run_evaluation(
         elif component == "harness_mmlu":
             selected = selected[1:]
         for index, config in selected:
-            write_lm_eval_config(config, output / "lm_eval" / f"invocation-{index}.json")
+            output_stem = (
+                Path(config.output_path).stem
+                if config.output_path is not None
+                else str(index)
+            )
+            write_lm_eval_config(
+                config,
+                output / "lm_eval" / f"invocation-{output_stem}.json",
+            )
             command = build_lm_eval_command(
                 config,
                 executable=(sys.executable, "-m", "lm_eval"),

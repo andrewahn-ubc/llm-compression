@@ -77,6 +77,109 @@ class SlurmLauncherTests(unittest.TestCase):
             ["narval", "prepare-data", "configs/main.yaml"],
         )
 
+    def test_evaluation_only_shards_harness_tasks(self) -> None:
+        result = subprocess.run(
+            [
+                "bash",
+                "scripts/submit_pipeline.sh",
+                "--cluster",
+                "narval",
+                "--config",
+                "configs/main.yaml",
+                "--evaluation-only",
+                "--dry-run",
+            ],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        commands = [line for line in result.stdout.splitlines() if line.startswith("+")]
+        self.assertEqual(len(commands), 44)
+        for prefix in ("teacher", "stage2", "eval"):
+            for task in (
+                "boolq",
+                "piqa",
+                "hellaswag",
+                "winogrande",
+                "arc_easy",
+                "arc_challenge",
+                "openbookqa",
+            ):
+                command = next(
+                    line
+                    for line in commands
+                    if f"--job-name=llmc-{prefix}-{task} " in line
+                )
+                self.assertIn(
+                    f"evaluation.zero_shot_tasks=\\[{task}\\]",
+                    command,
+                )
+            for group in (
+                "mmlu_stem",
+                "mmlu_other",
+                "mmlu_social_sciences",
+                "mmlu_humanities",
+            ):
+                command = next(
+                    line
+                    for line in commands
+                    if f"--job-name=llmc-{prefix}-{group} " in line
+                )
+                self.assertIn("evaluation.component=harness_mmlu", command)
+                self.assertIn(
+                    f"evaluation.five_shot_tasks=\\[{group}\\]",
+                    command,
+                )
+
+    def test_full_baseline_suite_shards_mmlu_for_every_evaluation(self) -> None:
+        result = subprocess.run(
+            [
+                "bash",
+                "scripts/submit_baseline_pipeline.sh",
+                "--cluster",
+                "narval",
+                "--config",
+                "configs/baselines.yaml",
+                "--after",
+                "123",
+                "--recovery",
+                "all",
+                "--evaluate",
+                "all",
+                "--dry-run",
+            ],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        commands = [line for line in result.stdout.splitlines() if line.startswith("+")]
+        self.assertEqual(len(commands), 322)
+        mmlu_commands = [
+            line for line in commands if "evaluation.component=harness_mmlu" in line
+        ]
+        commonsense_commands = [
+            line for line in commands if "evaluation.component=harness_commonsense" in line
+        ]
+        self.assertEqual(len(commonsense_commands), 77)
+        self.assertEqual(len(mmlu_commands), 44)
+        for group in (
+            "mmlu_stem",
+            "mmlu_other",
+            "mmlu_social_sciences",
+            "mmlu_humanities",
+        ):
+            self.assertEqual(
+                sum(
+                    f"evaluation.five_shot_tasks=\\[{group}\\]" in line
+                    for line in mmlu_commands
+                ),
+                11,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

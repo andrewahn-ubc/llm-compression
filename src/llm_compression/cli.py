@@ -602,6 +602,18 @@ def _evaluate(cfg: ExperimentConfig) -> Path:
         raise ConfigError("evaluation.output_subdir must be a safe relative directory name")
     output_dir = _run_dir(cfg) / "evaluation" / output_subdir
     teacher_results = values.get("teacher_harness_results")
+    commonsense_tasks = values.get("zero_shot_tasks")
+    if commonsense_tasks is not None and (
+        not isinstance(commonsense_tasks, Sequence)
+        or isinstance(commonsense_tasks, (str, bytes))
+    ):
+        raise ConfigError("evaluation.zero_shot_tasks must be a sequence")
+    mmlu_tasks = values.get("five_shot_tasks")
+    if mmlu_tasks is not None and (
+        not isinstance(mmlu_tasks, Sequence)
+        or isinstance(mmlu_tasks, (str, bytes))
+    ):
+        raise ConfigError("evaluation.five_shot_tasks must be a sequence")
     if teacher_results is None:
         automatic_teacher = _run_dir(cfg) / "evaluation" / "teacher" / "lm_eval"
         if automatic_teacher.exists() and output_subdir != "teacher":
@@ -621,6 +633,16 @@ def _evaluate(cfg: ExperimentConfig) -> Path:
         perplexity_batch_size=int(perplexity.get("batch_size", 2)),
         harness_batch_size=values.get("batch_size", "auto"),
         harness_limit=values.get("limit"),
+        commonsense_tasks=(
+            [str(task) for task in commonsense_tasks]
+            if commonsense_tasks is not None
+            else None
+        ),
+        mmlu_tasks=(
+            [str(task) for task in mmlu_tasks]
+            if mmlu_tasks is not None
+            else None
+        ),
         teacher_harness_results=teacher_results,
         prompts=[str(prompt) for prompt in prompts],
         max_new_tokens=int(values.get("max_new_tokens", 64)),

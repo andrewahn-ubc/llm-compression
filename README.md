@@ -142,6 +142,9 @@ The SWM LoRA branch uses causal-LM recovery on the proposal's disjoint FineWeb-E
 slice. This is an explicit dataset-matched adaptation: the original SWM recovery corpus is
 outside the proposal's data plan. The launcher also runs the same Stage 2+3 recovery on SWM,
 XMerge, naive drop, and the drop control so selection and recovery effects can be separated.
+Each evaluated checkpoint uses 15 jobs: perplexity, seven commonsense tasks, four MMLU groups,
+generation, speed, and summary. With the default chunk counts, the full command above previews
+322 jobs.
 
 The ablation sweep is a dry run unless `--submit` is supplied:
 
