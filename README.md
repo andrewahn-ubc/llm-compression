@@ -10,7 +10,7 @@ The implementation covers the full experimental chain:
 | Experiment component | Implementation |
 | --- | --- |
 | Data | Disjoint FineWeb-Edu `sample-10BT` slices, 512-token sequences, 32,047,104 tokens total |
-| Stage 1 | Front-to-back greedy groups, first 2/last 1 protected, size 2–4, SWM initialization, 50-step mixed-input probes, held-out threshold search |
+| Stage 1 | Front-to-back greedy groups, first 2/last 1 protected, size 2–4, SWM initialization, 300-step mixed-input probes at `1e-4`, held-out threshold search |
 | Stage 2 | Network-order local reconstruction, only the merged block trainable, scheduled 1.0→0.5 mixture by default, held-out early stopping |
 | Stage 3 | Token-level logit KL at temperature 1, 3,000 steps, gradient checkpointing, 8-bit Adam, held-out KL early stopping |
 | Baselines | Teacher, same-span naive drop, SWM, XMerge reconstruction, and trained drop control; matched recovery variants are available |
@@ -57,6 +57,17 @@ override `--account` if it differs.
 Remove `--dry-run` to submit. Every GPU job requests `01:00:00` and receives a pre-timeout
 signal five minutes before the limit. Stages 2, 3, and LoRA recovery checkpoint and resume;
 Stage 1 is split one threshold value per job.
+
+If training is complete but an evaluation component fails, resubmit only the evaluation
+chain after fixing the cause:
+
+```bash
+./scripts/submit_pipeline.sh \
+  --cluster narval \
+  --account def-krallen \
+  --config configs/main.yaml \
+  --evaluation-only
+```
 
 The main config targets six removed blocks (about 20% of Qwen3-0.6B's 28 blocks). Run the
 ten-block context target separately so artifacts cannot collide:
@@ -170,6 +181,9 @@ The SWM LoRA branch uses causal-LM recovery on the proposal's disjoint FineWeb-E
 slice. This is an explicit dataset-matched adaptation: the original SWM recovery corpus is
 outside the proposal's data plan. The launcher also runs the same Stage 2+3 recovery on SWM,
 XMerge, naive drop, and the drop control so selection and recovery effects can be separated.
+Each evaluated checkpoint uses 15 jobs: perplexity, seven commonsense tasks, four MMLU groups,
+generation, speed, and summary. With the default chunk counts, the full command above previews
+322 jobs.
 
 The ablation sweep is a dry run unless `--submit` is supplied:
 

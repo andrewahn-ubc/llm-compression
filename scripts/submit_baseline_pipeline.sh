@@ -301,7 +301,7 @@ submit_job() {
     "--chdir=${repo_root}"
     --time=01:00:00
     --signal=B:USR1@300
-    "--export=ALL,LLMC_OUTPUT_ROOT=${output_root}"
+    "--export=ALL,LLMC_REPO_ROOT=${repo_root},LLMC_OUTPUT_ROOT=${output_root}"
   )
   if [[ -n "${dependency}" ]]; then
     sbatch_command+=("--dependency=afterok:${dependency}")
@@ -426,6 +426,21 @@ schedule_lora() {
 }
 
 evaluation_tail=""
+commonsense_tasks=(
+  boolq
+  piqa
+  hellaswag
+  winogrande
+  arc_easy
+  arc_challenge
+  openbookqa
+)
+mmlu_groups=(
+  mmlu_stem
+  mmlu_other
+  mmlu_social_sciences
+  mmlu_humanities
+)
 schedule_evaluation() {
   local run_name="$1"
   local model_path="$2"
@@ -447,7 +462,27 @@ schedule_evaluation() {
   if [[ -n "${teacher_results}" ]]; then
     common_overrides+=("evaluation.teacher_harness_results=${teacher_results}")
   fi
-  for component in perplexity harness_commonsense harness_mmlu generation speed summarize; do
+  submit_job "ev-${run_name}-perplexity" evaluate "${previous}" \
+    "${common_overrides[@]}" \
+    "evaluation.component=perplexity"
+  previous="${submitted_job_id}"
+  local task
+  for task in "${commonsense_tasks[@]}"; do
+    submit_job "ev-${run_name}-${task}" evaluate "${previous}" \
+      "${common_overrides[@]}" \
+      "evaluation.component=harness_commonsense" \
+      "evaluation.zero_shot_tasks=[${task}]"
+    previous="${submitted_job_id}"
+  done
+  local group
+  for group in "${mmlu_groups[@]}"; do
+    submit_job "ev-${run_name}-${group}" evaluate "${previous}" \
+      "${common_overrides[@]}" \
+      "evaluation.component=harness_mmlu" \
+      "evaluation.five_shot_tasks=[${group}]"
+    previous="${submitted_job_id}"
+  done
+  for component in generation speed summarize; do
     submit_job "ev-${run_name}-${component}" evaluate "${previous}" \
       "${common_overrides[@]}" \
       "evaluation.component=${component}"

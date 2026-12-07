@@ -31,6 +31,16 @@ COMMONSENSE_TASKS: tuple[str, ...] = (
     "openbookqa",
 )
 
+# These are the four category groups defined by lm-evaluation-harness for the
+# standard MMLU benchmark.  Running one group per job keeps 5-shot evaluation
+# within the cluster's one-hour job limit while still covering all 57 subjects.
+MMLU_GROUPS: tuple[str, ...] = (
+    "mmlu_stem",
+    "mmlu_other",
+    "mmlu_social_sciences",
+    "mmlu_humanities",
+)
+
 
 def _shifted_loss_sum_and_count(
     logits: torch.Tensor,
@@ -505,7 +515,7 @@ def _serialize_model_args(model_args: str | Mapping[str, Any]) -> str:
 
 def build_lm_eval_command(
     config: LmEvalConfig | Mapping[str, Any],
-    executable: str = "lm_eval",
+    executable: str | Sequence[str] = "lm_eval",
 ) -> list[str]:
     """Build a shell-safe argv list for lm-evaluation-harness."""
 
@@ -524,8 +534,13 @@ def build_lm_eval_command(
                 else tuple(values["extra_args"])
             )
         config = LmEvalConfig(**values)
+    executable_prefix = (
+        [executable] if isinstance(executable, str) else [str(part) for part in executable]
+    )
+    if not executable_prefix:
+        raise ValueError("lm-eval executable prefix cannot be empty")
     command = [
-        executable,
+        *executable_prefix,
         "--model",
         config.model,
         "--model_args",
@@ -553,6 +568,8 @@ def default_lm_eval_configs(
     model_name_or_path: str | Path,
     output_dir: str | Path,
     *,
+    commonsense_tasks: Sequence[str] | None = None,
+    mmlu_tasks: Sequence[str] | None = None,
     tokenizer_name_or_path: str | Path | None = None,
     revision: str | None = None,
     device: str = "cuda:0",
@@ -562,6 +579,33 @@ def default_lm_eval_configs(
 ) -> tuple[LmEvalConfig, LmEvalConfig]:
     """Return the proposal's seven-task zero-shot run and 5-shot MMLU run."""
 
+    selected_commonsense_tasks = (
+        COMMONSENSE_TASKS
+        if commonsense_tasks is None
+        else tuple(str(task) for task in commonsense_tasks)
+    )
+    if not selected_commonsense_tasks:
+        raise ValueError("commonsense_tasks cannot be empty")
+    unknown_tasks = sorted(set(selected_commonsense_tasks) - set(COMMONSENSE_TASKS))
+    if unknown_tasks:
+        raise ValueError(f"Unsupported commonsense tasks: {unknown_tasks}")
+    if len(set(selected_commonsense_tasks)) != len(selected_commonsense_tasks):
+        raise ValueError("commonsense_tasks cannot contain duplicates")
+
+    selected_mmlu_tasks = (
+        ("mmlu",) if mmlu_tasks is None else tuple(str(task) for task in mmlu_tasks)
+    )
+    if not selected_mmlu_tasks:
+        raise ValueError("mmlu_tasks cannot be empty")
+    supported_mmlu_tasks = {"mmlu", *MMLU_GROUPS}
+    unknown_mmlu_tasks = sorted(set(selected_mmlu_tasks) - supported_mmlu_tasks)
+    if unknown_mmlu_tasks:
+        raise ValueError(f"Unsupported MMLU tasks: {unknown_mmlu_tasks}")
+    if len(set(selected_mmlu_tasks)) != len(selected_mmlu_tasks):
+        raise ValueError("mmlu_tasks cannot contain duplicates")
+    if "mmlu" in selected_mmlu_tasks and selected_mmlu_tasks != ("mmlu",):
+        raise ValueError("mmlu cannot be combined with MMLU subgroup tasks")
+
     model_args: dict[str, Any] = {"pretrained": str(model_name_or_path)}
     if tokenizer_name_or_path is not None:
         model_args["tokenizer"] = str(tokenizer_name_or_path)
@@ -570,23 +614,31 @@ def default_lm_eval_configs(
     if dtype is not None:
         model_args["dtype"] = dtype
     output = Path(output_dir)
+    commonsense_output_name = "commonsense.json"
+    if selected_commonsense_tasks != COMMONSENSE_TASKS:
+        task_suffix = "-".join(selected_commonsense_tasks)
+        commonsense_output_name = f"commonsense-{task_suffix}.json"
+    mmlu_output_name = "mmlu.json"
+    if selected_mmlu_tasks != ("mmlu",):
+        task_suffix = "-".join(selected_mmlu_tasks)
+        mmlu_output_name = f"mmlu-{task_suffix}.json"
     return (
         LmEvalConfig(
-            tasks=COMMONSENSE_TASKS,
+            tasks=selected_commonsense_tasks,
             model_args=model_args,
             num_fewshot=0,
             batch_size=batch_size,
             device=device,
-            output_path=output / "commonsense.json",
+            output_path=output / commonsense_output_name,
             limit=limit,
         ),
         LmEvalConfig(
-            tasks=("mmlu",),
+            tasks=selected_mmlu_tasks,
             model_args=model_args,
             num_fewshot=5,
             batch_size=batch_size,
             device=device,
-            output_path=output / "mmlu.json",
+            output_path=output / mmlu_output_name,
             limit=limit,
         ),
     )
@@ -778,6 +830,158 @@ def aggregate_lm_eval_results(
     return summary
 
 
+def _aggregate_one_mmlu_result(
+    results: Any,
+    metric_preferences: Mapping[str, Sequence[str] | str] | None = None,
+) -> dict[str, Any]:
+    """Aggregate either a normal MMLU result or all four category shards."""
+
+    try:
+        direct, metrics = _extract_task_accuracies(
+            results,
+            ("mmlu",),
+            metric_preferences,
+        )
+    except KeyError:
+        pass
+    else:
+        return {
+            "task_accuracies": direct,
+            "task_metrics": metrics,
+            "average_accuracy": direct["mmlu"],
+            "num_tasks": 1,
+        }
+
+    subject_accuracies: dict[str, float] = {}
+    subject_metrics: dict[str, str] = {}
+    effective_samples: dict[str, float] = {}
+    observed_groups: set[str] = set()
+    for payload in _load_result_payloads(results):
+        for section_name in ("groups", "group_subtasks"):
+            section = payload.get(section_name, {})
+            if isinstance(section, Mapping):
+                observed_groups.update(str(name) for name in section)
+
+        result_section = payload.get("results", {})
+        if not isinstance(result_section, Mapping):
+            continue
+        sample_section = payload.get("n-samples", {})
+        if not isinstance(sample_section, Mapping):
+            sample_section = {}
+        for raw_task, metric_values in result_section.items():
+            task = str(raw_task)
+            if not task.startswith("mmlu_") or task in MMLU_GROUPS:
+                continue
+            if not isinstance(metric_values, Mapping):
+                continue
+            chosen = _choose_accuracy(task, metric_values, metric_preferences)
+            if chosen is None:
+                continue
+            metric, accuracy = chosen
+
+            sample_record = sample_section.get(raw_task, sample_section.get(task))
+            if not isinstance(sample_record, Mapping):
+                raise KeyError(
+                    f"MMLU subject {task!r} is missing n-samples.effective"
+                )
+            weight = sample_record.get("effective")
+            if (
+                not isinstance(weight, (int, float))
+                or isinstance(weight, bool)
+                or not math.isfinite(float(weight))
+                or float(weight) <= 0
+            ):
+                raise ValueError(
+                    f"MMLU subject {task!r} has invalid n-samples.effective: {weight!r}"
+                )
+            numeric_weight = float(weight)
+
+            if task in subject_accuracies and not math.isclose(
+                subject_accuracies[task], accuracy, abs_tol=1e-12
+            ):
+                raise ValueError(f"Conflicting lm-eval results for task {task!r}")
+            if task in effective_samples and not math.isclose(
+                effective_samples[task], numeric_weight, abs_tol=1e-12
+            ):
+                raise ValueError(f"Conflicting effective sample counts for task {task!r}")
+            subject_accuracies[task] = accuracy
+            subject_metrics[task] = metric
+            effective_samples[task] = numeric_weight
+
+    missing_groups = [group for group in MMLU_GROUPS if group not in observed_groups]
+    if missing_groups:
+        raise KeyError(f"MMLU category shards are missing: {missing_groups}")
+    if not subject_accuracies:
+        raise ValueError("No MMLU subject accuracy metrics found in category shards")
+
+    total_weight = sum(effective_samples.values())
+    average = sum(
+        subject_accuracies[task] * effective_samples[task]
+        for task in subject_accuracies
+    ) / total_weight
+    distinct_metrics = set(subject_metrics.values())
+    aggregate_metric = (
+        next(iter(distinct_metrics)) if len(distinct_metrics) == 1 else "weighted_accuracy"
+    )
+    return {
+        "task_accuracies": {"mmlu": average},
+        "task_metrics": {"mmlu": aggregate_metric},
+        "average_accuracy": average,
+        "num_tasks": 1,
+        "subject_accuracies": subject_accuracies,
+        "subject_metrics": subject_metrics,
+        "subject_effective_samples": effective_samples,
+        "num_subjects": len(subject_accuracies),
+        "aggregation": "weighted_by_n-samples.effective",
+    }
+
+
+def aggregate_mmlu_results(
+    results: Any,
+    teacher_results: Any | None = None,
+    *,
+    metric_preferences: Mapping[str, Sequence[str] | str] | None = None,
+) -> dict[str, Any]:
+    """Aggregate 5-shot MMLU, including results split across category jobs.
+
+    Category-sharded results are weighted by each subject's
+    ``n-samples.effective`` value.  This reproduces lm-eval's standard MMLU
+    ``weight_by_size`` group aggregation instead of incorrectly macro-averaging
+    the four categories.
+    """
+
+    summary = _aggregate_one_mmlu_result(results, metric_preferences)
+    if teacher_results is None:
+        return summary
+
+    teacher = _aggregate_one_mmlu_result(teacher_results, metric_preferences)
+    student_accuracy = float(summary["average_accuracy"])
+    teacher_accuracy = float(teacher["average_accuracy"])
+    summary.update(
+        {
+            "teacher_task_accuracies": teacher["task_accuracies"],
+            "teacher_task_metrics": teacher["task_metrics"],
+            "teacher_average_accuracy": teacher_accuracy,
+            "relative_task_accuracy_pct": {
+                "mmlu": relative_accuracy(student_accuracy, teacher_accuracy)
+            },
+            "relative_accuracy_pct": relative_accuracy(
+                student_accuracy,
+                teacher_accuracy,
+            ),
+            "relative_accuracy_formula": (
+                "student_mmlu_accuracy / teacher_mmlu_accuracy * 100"
+            ),
+        }
+    )
+    if "subject_accuracies" in teacher:
+        summary["teacher_subject_accuracies"] = teacher["subject_accuracies"]
+        summary["teacher_subject_effective_samples"] = teacher[
+            "subject_effective_samples"
+        ]
+    return summary
+
+
 def summarize_proposal_benchmarks(
     results: Any,
     teacher_results: Any | None = None,
@@ -789,10 +993,9 @@ def summarize_proposal_benchmarks(
         teacher_results=teacher_results,
         tasks=COMMONSENSE_TASKS,
     )
-    mmlu = aggregate_lm_eval_results(
+    mmlu = aggregate_mmlu_results(
         results,
         teacher_results=teacher_results,
-        tasks=("mmlu",),
     )
     return {
         "commonsense_zero_shot": commonsense,
@@ -808,9 +1011,11 @@ lm_eval_configs = default_lm_eval_configs
 
 __all__ = [
     "COMMONSENSE_TASKS",
+    "MMLU_GROUPS",
     "LMEvalConfig",
     "LmEvalConfig",
     "aggregate_lm_eval_results",
+    "aggregate_mmlu_results",
     "benchmark_model",
     "build_lm_eval_command",
     "count_parameters",

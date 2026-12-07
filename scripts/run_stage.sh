@@ -72,8 +72,6 @@ venv_path="${LLMC_VENV:-${repo_root}/.venv}"
   exit 1
 }
 python_bin="${venv_path}/bin/python"
-# Evaluation shells out to the venv's `lm_eval` console script, which is only found
-# if the venv's bin directory is on PATH (the venv is never activated here).
 export PATH="${venv_path}/bin:${PATH}"
 
 if ! "${python_bin}" -c \

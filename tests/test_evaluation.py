@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,8 +11,10 @@ from torch import nn
 import llm_compression.evaluation as evaluation
 from llm_compression.evaluation import (
     COMMONSENSE_TASKS,
+    MMLU_GROUPS,
     LmEvalConfig,
     aggregate_lm_eval_results,
+    aggregate_mmlu_results,
     benchmark_model,
     build_lm_eval_command,
     count_parameters,
@@ -210,6 +213,13 @@ def test_lm_eval_command_is_shell_safe_argv_and_keeps_shot_count() -> None:
     )
     assert "--log_samples" in command
 
+    module_command = build_lm_eval_command(
+        config,
+        executable=("/venv/bin/python", "-m", "lm_eval"),
+    )
+    assert module_command[:3] == ["/venv/bin/python", "-m", "lm_eval"]
+    assert module_command[module_command.index("--tasks") + 1] == "boolq,piqa"
+
 
 def test_default_lm_eval_configs_separate_zero_shot_and_five_shot_runs(tmp_path) -> None:
     commonsense, mmlu = default_lm_eval_configs(
@@ -221,6 +231,37 @@ def test_default_lm_eval_configs_separate_zero_shot_and_five_shot_runs(tmp_path)
     assert mmlu.tasks == ("mmlu",)
     assert mmlu.num_fewshot == 5
     assert mmlu.model_args["revision"] == "immutable-commit"
+
+    boolq, _ = default_lm_eval_configs(
+        "student",
+        tmp_path,
+        commonsense_tasks=("boolq",),
+    )
+    assert boolq.tasks == ("boolq",)
+    assert Path(boolq.output_path).name == "commonsense-boolq.json"
+
+    _, stem = default_lm_eval_configs(
+        "student",
+        tmp_path,
+        mmlu_tasks=("mmlu_stem",),
+    )
+    assert stem.tasks == ("mmlu_stem",)
+    assert Path(stem.output_path).name == "mmlu-mmlu_stem.json"
+
+    with pytest.raises(ValueError, match="cannot be empty"):
+        default_lm_eval_configs("student", tmp_path, commonsense_tasks=())
+    with pytest.raises(ValueError, match="Unsupported commonsense tasks"):
+        default_lm_eval_configs("student", tmp_path, commonsense_tasks=("mmlu",))
+    with pytest.raises(ValueError, match="mmlu_tasks cannot be empty"):
+        default_lm_eval_configs("student", tmp_path, mmlu_tasks=())
+    with pytest.raises(ValueError, match="Unsupported MMLU tasks"):
+        default_lm_eval_configs("student", tmp_path, mmlu_tasks=("boolq",))
+    with pytest.raises(ValueError, match="cannot be combined"):
+        default_lm_eval_configs(
+            "student",
+            tmp_path,
+            mmlu_tasks=("mmlu", "mmlu_stem"),
+        )
 
 
 def test_relative_accuracy_is_student_over_teacher_times_100() -> None:
@@ -272,6 +313,53 @@ def test_aggregate_lm_eval_can_read_separate_json_files(tmp_path) -> None:
 
     assert summary["num_tasks"] == 2
     assert summary["average_accuracy"] == pytest.approx(0.6)
+
+
+def test_aggregate_mmlu_category_shards_uses_effective_sample_weights() -> None:
+    weights = (10, 20, 30, 40)
+    student_scores = (0.1, 0.2, 0.3, 0.4)
+    teacher_scores = (0.5, 0.5, 0.5, 0.5)
+
+    def shards(scores: tuple[float, ...]) -> list[dict[str, object]]:
+        payloads = []
+        for index, (group, score, weight) in enumerate(
+            zip(MMLU_GROUPS, scores, weights, strict=True)
+        ):
+            subject = f"mmlu_test_subject_{index}"
+            payloads.append(
+                {
+                    "results": {subject: {"acc,none": score}},
+                    "groups": {group: {"acc,none": score}},
+                    "n-samples": {
+                        subject: {"original": weight, "effective": weight}
+                    },
+                }
+            )
+        return payloads
+
+    summary = aggregate_mmlu_results(
+        shards(student_scores),
+        teacher_results=shards(teacher_scores),
+    )
+
+    assert summary["task_accuracies"] == pytest.approx({"mmlu": 0.3})
+    assert summary["average_accuracy"] == pytest.approx(0.3)
+    assert summary["relative_accuracy_pct"] == pytest.approx(60.0)
+    assert summary["num_subjects"] == 4
+    assert summary["aggregation"] == "weighted_by_n-samples.effective"
+
+
+def test_aggregate_mmlu_category_shards_requires_every_group() -> None:
+    payloads = [
+        {
+            "results": {"mmlu_test_subject": {"acc,none": 0.5}},
+            "groups": {MMLU_GROUPS[0]: {"acc,none": 0.5}},
+            "n-samples": {"mmlu_test_subject": {"effective": 10}},
+        }
+    ]
+
+    with pytest.raises(KeyError, match="category shards are missing"):
+        aggregate_mmlu_results(payloads)
 
 
 def test_proposal_summary_keeps_commonsense_and_mmlu_separate() -> None:

@@ -16,6 +16,7 @@ Options:
   --stage1-chunks N      At most one threshold scan per job (default: 5)
   --stage2-chunks N      One merge group per job (default: 14)
   --stage3-chunks N      At most 250 global steps per job (default: 12; 0 skips)
+  --evaluation-only      Submit only teacher, Stage 2, and Stage 3 evaluations
   --set KEY=VALUE        Apply an override to every stage; repeatable
   --teacher-only         Only evaluate the original model and compare it against
                          evaluation.reference_file (scale ladder step 0)
@@ -34,6 +35,7 @@ stage2_chunks=14
 stage3_chunks=12
 dry_run=0
 teacher_only=0
+evaluation_only=0
 global_overrides=()
 global_override_count=0
 
@@ -94,6 +96,10 @@ while (($#)); do
       ;;
     --teacher-only)
       teacher_only=1
+      shift
+      ;;
+    --evaluation-only)
+      evaluation_only=1
       shift
       ;;
     -h|--help)
@@ -162,6 +168,7 @@ submit_job() {
     "--chdir=${repo_root}"
     --time=01:00:00
     --signal=B:USR1@300
+    "--export=ALL,LLMC_REPO_ROOT=${repo_root}"
   )
   if [[ -n "${dependency}" ]]; then
     sbatch_command+=("--dependency=afterok:${dependency}")
@@ -223,70 +230,106 @@ if ((teacher_only)); then
   finish
   exit 0
 fi
-submit_job prepare prepare-data "${previous}"
-previous="${last_job_id}"
-submit_job evaldata prepare-eval-data "${previous}"
-previous="${last_job_id}"
-submit_job teacher cache-teacher "${previous}"
-previous="${last_job_id}"
-for ((chunk = 0; chunk < stage1_chunks; chunk++)); do
-  submit_job "stage1-$((chunk + 1))" stage1 "${previous}" \
-    "runtime.chunk_index=${chunk}" \
-    "runtime.num_chunks=${stage1_chunks}" \
-    "runtime.max_thresholds_this_job=1"
+if ((!evaluation_only)); then
+  submit_job prepare prepare-data "${previous}"
   previous="${last_job_id}"
-done
-
-for ((chunk = 0; chunk < stage2_chunks; chunk++)); do
-  submit_job "stage2-$((chunk + 1))" stage2 "${previous}" \
-    "runtime.chunk_index=${chunk}" \
-    "runtime.num_chunks=${stage2_chunks}" \
-    "runtime.max_groups_this_job=1"
+  submit_job evaldata prepare-eval-data "${previous}"
   previous="${last_job_id}"
-done
-
-for ((chunk = 0; chunk < stage3_chunks; chunk++)); do
-  submit_job "stage3-$((chunk + 1))" stage3 "${previous}" \
-    "runtime.chunk_index=${chunk}" \
-    "runtime.num_chunks=${stage3_chunks}" \
-    "runtime.max_steps_this_job=250"
+  submit_job teacher cache-teacher "${previous}"
   previous="${last_job_id}"
-done
+  for ((chunk = 0; chunk < stage1_chunks; chunk++)); do
+    submit_job "stage1-$((chunk + 1))" stage1 "${previous}" \
+      "runtime.chunk_index=${chunk}" \
+      "runtime.num_chunks=${stage1_chunks}" \
+      "runtime.max_thresholds_this_job=1"
+    previous="${last_job_id}"
+  done
 
-evaluation_components=(
-  perplexity
-  harness_commonsense
-  harness_mmlu
-  generation
-  speed
-  summarize
+  for ((chunk = 0; chunk < stage2_chunks; chunk++)); do
+    submit_job "stage2-$((chunk + 1))" stage2 "${previous}" \
+      "runtime.chunk_index=${chunk}" \
+      "runtime.num_chunks=${stage2_chunks}" \
+      "runtime.max_groups_this_job=1"
+    previous="${last_job_id}"
+  done
+
+  for ((chunk = 0; chunk < stage3_chunks; chunk++)); do
+    submit_job "stage3-$((chunk + 1))" stage3 "${previous}" \
+      "runtime.chunk_index=${chunk}" \
+      "runtime.num_chunks=${stage3_chunks}" \
+      "runtime.max_steps_this_job=250"
+    previous="${last_job_id}"
+  done
+fi
+
+commonsense_tasks=(
+  boolq
+  piqa
+  hellaswag
+  winogrande
+  arc_easy
+  arc_challenge
+  openbookqa
 )
-teacher_components=(
-  perplexity
-  harness_commonsense
-  harness_mmlu
-  generation
-  speed
+mmlu_groups=(
+  mmlu_stem
+  mmlu_other
+  mmlu_social_sciences
+  mmlu_humanities
 )
-for component in "${teacher_components[@]}"; do
-  submit_job "teacher-${component}" evaluate "${previous}" \
-    "runtime.model_path=__teacher__" \
-    "evaluation.output_subdir=teacher" \
-    "evaluation.component=${component}"
+
+submit_evaluation_suite() {
+  local label_prefix="$1"
+  local model_path="$2"
+  local output_subdir="$3"
+  local include_summary="$4"
+  local routing=("evaluation.output_subdir=${output_subdir}")
+  if [[ -n "${model_path}" ]]; then
+    routing+=("runtime.model_path=${model_path}")
+  fi
+
+  submit_job "${label_prefix}-perplexity" evaluate "${previous}" \
+    "${routing[@]}" \
+    "evaluation.component=perplexity"
   previous="${last_job_id}"
-done
-for component in "${evaluation_components[@]}"; do
-  submit_job "stage2-${component}" evaluate "${previous}" \
-    "runtime.model_path=__stage2__" \
-    "evaluation.output_subdir=after_stage2" \
-    "evaluation.component=${component}"
-  previous="${last_job_id}"
-done
-if ((stage3_chunks)); then
-  for component in "${evaluation_components[@]}"; do
-    submit_job "eval-${component}" evaluate "${previous}" \
+
+  local task
+  for task in "${commonsense_tasks[@]}"; do
+    submit_job "${label_prefix}-${task}" evaluate "${previous}" \
+      "${routing[@]}" \
+      "evaluation.component=harness_commonsense" \
+      "evaluation.zero_shot_tasks=[${task}]"
+    previous="${last_job_id}"
+  done
+
+  local group
+  for group in "${mmlu_groups[@]}"; do
+    submit_job "${label_prefix}-${group}" evaluate "${previous}" \
+      "${routing[@]}" \
+      "evaluation.component=harness_mmlu" \
+      "evaluation.five_shot_tasks=[${group}]"
+    previous="${last_job_id}"
+  done
+
+  local component
+  for component in generation speed; do
+    submit_job "${label_prefix}-${component}" evaluate "${previous}" \
+      "${routing[@]}" \
       "evaluation.component=${component}"
     previous="${last_job_id}"
   done
+
+  if ((include_summary)); then
+    submit_job "${label_prefix}-summarize" evaluate "${previous}" \
+      "${routing[@]}" \
+      "evaluation.component=summarize"
+    previous="${last_job_id}"
+  fi
+}
+
+submit_evaluation_suite teacher __teacher__ teacher 0
+submit_evaluation_suite stage2 __stage2__ after_stage2 1
+if ((stage3_chunks)); then
+  submit_evaluation_suite eval "" student 1
 fi
 finish

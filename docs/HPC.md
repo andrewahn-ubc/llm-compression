@@ -132,19 +132,21 @@ prepare-data -> prepare-eval-data -> cache-teacher
              -> stage1 (5 jobs x at most one threshold scan)
              -> stage2 (14 one-group resumable jobs)
              -> stage3 (12 jobs x at most 250 steps)
-             -> teacher evaluation (5 component jobs)
-             -> retained Stage 2 evaluation (6 component jobs, including summary)
-             -> Stage 3 student evaluation (6 component jobs, including summary)
+             -> teacher evaluation (14 jobs)
+             -> retained Stage 2 evaluation (15 jobs, including summary)
+             -> Stage 3 student evaluation (15 jobs, including summary)
 ```
 
 Jobs are linked with `afterok`, so a failed stage stops its dependants. Stage 2 has
 one job per possible merge group; once all selected groups are complete, later chunks
-exit quickly. Stage 3's 12 chunks cover the configured 3,000 steps. Evaluation is
-split into perplexity, commonsense harness, MMLU harness, generation, speed, and final
-summary jobs so the full task suite is not forced into one monolithic allocation. The exact
+exit quickly. Stage 3's 12 chunks cover the configured 3,000 steps. Evaluation is split into
+perplexity, one job for each of the seven commonsense tasks, one job for each of MMLU's four
+category groups, generation, speed, and a final summary job to keep each harness shard within
+the one-hour limit. The MMLU summary weights subjects by their effective sample counts, matching lm-eval's
+standard full-benchmark aggregation. The exact
 retained Stage 2 model is evaluated before the Stage 3 model, without retraining Stage 2. The
 teacher is evaluated separately so both summaries include the required seven-task relative
-accuracy. The default dry-run contains 51 jobs. Adjust the chunk counts without editing a
+accuracy. The default dry-run contains 78 jobs. Adjust the chunk counts without editing a
 script:
 
 ```bash
@@ -213,6 +215,10 @@ dataset-matched adaptation rather than represented as an exact published-data
 replication. Use `--recovery xmerge-local`, `swm-lora`, or `same` to run only one
 comparison family.
 
+Evaluation uses 15 jobs per checkpoint (perplexity, seven commonsense tasks, four MMLU groups,
+generation, speed, and summary). With the default recovery chunk counts, the combination of
+`--recovery all` and `--evaluate all` previews 322 jobs.
+
 The ablation launcher is dry-run by default and covers trained/untrained selection,
 50/300-step probes, Stage 2 lambda policies, and explicit evaluation after Stage 2:
 
@@ -233,11 +239,15 @@ wrapper:
 
 ```bash
 mkdir -p logs/slurm
-sbatch --account=def-krallen \
+sbatch --account=def-krallen --chdir="$(pwd -P)" \
   scripts/slurm/run_narval.sbatch \
   baseline configs/main.yaml \
   --set baseline.method=swm
 ```
+
+Run this from the repository root. Slurm executes a private spool copy of a batch
+script, so the wrappers resolve `run_stage.sh` from the submitted repository path,
+not from the batch script's runtime location.
 
 The command above intentionally uses the completed main run because equal-compression
 baselines consume its selected Stage 1 layout. The baseline and ablation sweep launchers
