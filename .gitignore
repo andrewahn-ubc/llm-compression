@@ -27,3 +27,4 @@ venv/
 /wandb/
 slurm-*.out
 core.*
+/RESULTS/
