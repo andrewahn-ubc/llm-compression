@@ -169,16 +169,21 @@ stage and applied after the YAML:
 ```
 
 The standalone YAML targets removing 6 of Qwen3-0.6B's 28 blocks (about 20%) and
-records whether its threshold search found an exact budget match. Submit the
-approximately 35% target as a separate run so its artifacts cannot collide:
+records whether its threshold search found an exact budget match. The dedicated
+approximately 35% report preset uses 18 Stage 2 chunks and 16 Stage 3 chunks and
+previews commands without submitting them:
 
 ```bash
-./scripts/submit_pipeline.sh \
+./scripts/submit_10_layer_pipeline.sh \
   --cluster narval \
-  --config configs/main.yaml \
-  --set stage1.target_removed_layers=10 \
-  --set run_name=qwen3_0_6b_remove_10
+  --account def-krallen \
+  --run-name qwen3_0_6b_remove_10_r1
 ```
+
+After inspecting the complete command list, repeat with `--submit`. Change only the
+cluster to `fir` for Fir. The preset locks the Qwen3-0.6B model, 300-step probes at
+`1e-4`, and the ten-layer target; additional `--set` values are still available for
+an immutable model revision or path/cache overrides.
 
 The runnable experiment files are:
 
@@ -186,53 +191,66 @@ The runnable experiment files are:
   override above for the 10-block target.
 - `configs/baselines.yaml`: teacher, naive drop, SWM, XMerge, and trained
   original-block control.
-- `configs/ablations.yaml`: selection score, mixed/teacher probe inputs,
-  50/300-step probe, Stage 2 loss, and with/without-Stage-3 axes.
+- `configs/ablations.yaml`: the completed main reference plus five report-focused
+  selector, probe-input, and Stage 2 policy comparisons.
 
 The files under `configs/model`, `configs/data`, `configs/runtime`, and
 `configs/cluster` are readable override references, not include files. Runnable YAMLs
 are deliberately self-contained.
 
-After a main run has produced its Stage 1 layout, preview the complete equal-depth
-baseline matrix with:
+After the main run has produced its Stage 1 layout and teacher evaluation, preview the
+report-critical matched baseline suite with:
 
 ```bash
 ./scripts/submit_baseline_pipeline.sh \
   --cluster narval \
   --account def-krallen \
+  --output-root /home/taegyoem/scratch/llm-compression/outputs \
   --main-run qwen3_0_6b_probe_merge \
   --suite-name qwen3_0_6b_baselines_r1 \
-  --recovery all \
-  --evaluate all \
+  --matched-report \
   --dry-run
 ```
 
-`--recovery all` includes XMerge's teacher-input local reconstruction, an adapted
-SWM causal-LM LoRA recovery, and matched Stage 2+3 recovery for naive drop, SWM,
-XMerge, and the original-block drop control. The SWM LoRA run uses the proposal's
-FineWeb-Edu split instead of SWM's original recovery corpus; this is recorded as a
-dataset-matched adaptation rather than represented as an exact published-data
-replication. Use `--recovery xmerge-local`, `swm-lora`, or `same` to run only one
-comparison family.
+`--matched-report` reuses the main layout and `evaluation/teacher/lm_eval`. It evaluates raw
+naive drop as the no-recovery lower bound, then applies the same Stage 2+3 recovery to SWM,
+XMerge, and the original-block drop control. It previews 172 jobs: four construction jobs,
+one 15-job raw evaluation, and 20 Stage 2 plus 16 Stage 3 chunks and 15 evaluation jobs for
+each of the three recovered methods. All jobs retain the one-hour limit and USR1 checkpointing.
+The recovered naive-drop branch is omitted because it is deterministically identical to the
+recovered drop control. Review the commands, then remove `--dry-run`; use `--cluster fir`
+unchanged on Fir.
 
-Evaluation uses 15 jobs per checkpoint (perplexity, seven commonsense tasks, four MMLU groups,
-generation, speed, and summary). With the default recovery chunk counts, the combination of
-`--recovery all` and `--evaluate all` previews 322 jobs.
+The optional full matrix uses `--recovery all --evaluate all` and previews 338 jobs. It adds
+raw-model evaluation, XMerge's teacher-input local reconstruction, and adapted SWM causal-LM
+LoRA recovery. Use `--recovery xmerge-local`, `swm-lora`, or `same` for one comparison family,
+and `--teacher-results PATH` to reuse another completed teacher evaluation.
 
-The ablation launcher is dry-run by default and covers trained/untrained selection,
-50/300-step probes, Stage 2 lambda policies, and explicit evaluation after Stage 2:
+The report-focused ablation launcher uses the completed 300-step, `1e-4` main run as the
+reference rather than resubmitting it. It supports five missing one-factor cells: mixed-input
+50-step probes, teacher-input 300-step probes, an untrained selector, and teacher-only or fixed
+0.5 Stage 2 mixing. For the minimum report set, run the untrained selector and teacher-only
+Stage 2 cells. They complement the Stage 2 versus Stage 3 evidence already retained by the
+main run. The launcher reuses main caches and teacher evaluation, and the Stage 2 cell reuses
+the main run's exact layout:
 
 ```bash
 ./scripts/submit_ablation_sweep.sh \
   --cluster narval \
   --account def-krallen \
-  --prefix qwen3_0_6b_ablation_r1
+  --main-run qwen3_0_6b_probe_merge \
+  --output-root /home/taegyoem/scratch/llm-compression/outputs \
+  --prefix qwen3_0_6b_ablation_r1 \
+  --variant untrained-p0 \
+  --variant stage2-teacher-p300
 ```
 
-Review all generated commands, then add `--submit`. The SWM global-similarity
-selector cell comes from the baseline launcher with matched recovery. The 300-step
-probe cannot resume inside a threshold scan and is the one cell that may need a
-separately approved longer limit if cluster timing shows it cannot finish in 1:00.
+The minimum preview contains 133 jobs; omit both `--variant` arguments to preview all five
+missing cells (335 jobs). Review the commands, then add `--submit`. Defaults of 18 Stage 2 and
+16 Stage 3 chunks add resume slack while every job retains a one-hour limit. The SWM
+global-similarity selector cell comes from the baseline launcher with matched recovery. A
+300-step probe cannot resume inside a threshold scan, so use the completed main Stage 1 timing
+as the feasibility check before submission.
 
 To run a single command directly, create the log directory first and use the matching
 wrapper:

@@ -8,6 +8,26 @@ from llm_compression.config import ConfigError, ExperimentConfig, load_config
 
 
 class ConfigTests(unittest.TestCase):
+    def test_report_ablation_config_matches_completed_main_reference(self) -> None:
+        config = load_config(Path(__file__).resolve().parents[1] / "configs/ablations.yaml")
+
+        self.assertEqual(config.stage1.probe_steps, 300)
+        self.assertAlmostEqual(config.stage1.learning_rate, 1e-4)
+        self.assertEqual(config.stage1.extra["input_mode"], "mixed")
+        self.assertEqual(config.stage2.lambda_schedule, "linear")
+        self.assertAlmostEqual(config.stage2.lambda_start, 1.0)
+        self.assertAlmostEqual(config.stage2.lambda_end, 0.5)
+        self.assertEqual(
+            set(config.raw["ablations"]["variants"]),
+            {
+                "mixed-p50",
+                "teacher-input-p300",
+                "untrained-p0",
+                "stage2-teacher-p300",
+                "stage2-fixed05-p300",
+            },
+        )
+
     def test_load_overrides_aliases_and_unknown_keys(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "pilot.yaml"

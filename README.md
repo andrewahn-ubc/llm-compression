@@ -69,17 +69,18 @@ chain after fixing the cause:
   --evaluation-only
 ```
 
-The main config targets six removed blocks (about 20% of Qwen3-0.6B's 28 blocks). Run the
-ten-block context target separately so artifacts cannot collide:
+The main config targets six removed blocks (about 20% of Qwen3-0.6B's 28 blocks). The
+dedicated report preset previews the ten-block target by default, keeps its artifacts
+separate, and uses the safer 18 Stage 2 / 16 Stage 3 chunk counts:
 
 ```bash
-./scripts/submit_pipeline.sh \
+./scripts/submit_10_layer_pipeline.sh \
   --cluster narval \
-  --account def-krallen \
-  --set stage1.target_removed_layers=10 \
-  --set run_name=qwen3_0_6b_remove_10 \
-  --dry-run
+  --account def-krallen
 ```
+
+Inspect the output, then repeat the command with `--submit`. Use `--cluster fir` on Fir
+and `--run-name` to select another unique artifact directory.
 
 Stage 1 records whether the threshold grid reached the requested depth exactly. All downstream
 baselines consume that realized layout and enforce the same number of removed blocks.
@@ -123,52 +124,73 @@ same way. `--after JOBID` is Slurm-only, so run the main pipeline locally before
 
 ## Baselines and ablations
 
-Run baselines only after the main run has produced `stage1/layout.json`. The full baseline
-matrix includes raw methods, published-style XMerge local reconstruction, adapted SWM LoRA,
-matched Stage 2+3 recovery, and teacher-relative evaluation:
+Run baselines only after the main run has produced `stage1/layout.json` and its teacher
+evaluation. For the final report, use the matched comparison preset. It reuses both artifacts,
+evaluates raw naive drop as the no-recovery lower bound, and gives SWM, XMerge, and the drop
+control identical Stage 2+3 recovery before teacher-relative evaluation:
 
 ```bash
 ./scripts/submit_baseline_pipeline.sh \
   --cluster narval \
   --account def-krallen \
+  --output-root /home/taegyoem/scratch/llm-compression/outputs \
   --main-run qwen3_0_6b_probe_merge \
   --suite-name qwen3_0_6b_baselines_r1 \
-  --recovery all \
-  --evaluate all \
+  --matched-report \
   --dry-run
 ```
 
-The SWM LoRA branch uses causal-LM recovery on the proposal's disjoint FineWeb-Edu training
-slice. This is an explicit dataset-matched adaptation: the original SWM recovery corpus is
-outside the proposal's data plan. The launcher also runs the same Stage 2+3 recovery on SWM,
-XMerge, naive drop, and the drop control so selection and recovery effects can be separated.
-Each evaluated checkpoint uses 15 jobs: perplexity, seven commonsense tasks, four MMLU groups,
-generation, speed, and summary. With the default chunk counts, the full command above previews
-322 jobs.
+Review the 172 commands, then remove `--dry-run` to submit. Every job has a one-hour limit;
+the default 20 Stage 2 and 16 Stage 3 chunks provide resume slack. Change `narval` to `fir`
+without changing the experiment. Each checkpoint evaluation covers perplexity, seven
+commonsense tasks, four MMLU groups, generation, speed, and a summary.
 
-The ablation sweep is a dry run unless `--submit` is supplied:
+The recovered naive-drop branch is intentionally omitted because it is exactly the recovered
+drop control: both start from the first block in each selected span and use the same deterministic
+recovery schedule. Running both would duplicate 36 training jobs and one evaluation suite.
+
+The broader replication matrix remains available with `--recovery all --evaluate all`. It
+adds raw-model evaluation, XMerge's teacher-only local reconstruction, and an adapted SWM LoRA
+branch, and previews 338 jobs with the safe chunk defaults. Those branches are useful follow-up
+experiments but are not needed for the report's matched baseline comparison.
+
+The report-focused ablation sweep treats the completed main run as its reference and does not
+submit that cell again. It supports five missing one-factor comparisons: 50 probe steps,
+teacher-only Stage 1 inputs, an untrained selector, teacher-only Stage 2 inputs, and a fixed
+0.5 Stage 2 mixture. For the minimum report set, run the untrained-selector and teacher-only
+Stage 2 cells; together with the already-produced Stage 2 versus Stage 3 results, these test
+all three stages of the method. The launcher reuses the main caches and teacher evaluation,
+and the Stage 2 policy cell reuses its exact Stage 1 layout:
 
 ```bash
 ./scripts/submit_ablation_sweep.sh \
   --cluster narval \
   --account def-krallen \
-  --prefix qwen3_0_6b_ablation_r1
+  --main-run qwen3_0_6b_probe_merge \
+  --output-root /home/taegyoem/scratch/llm-compression/outputs \
+  --prefix qwen3_0_6b_ablation_r1 \
+  --variant untrained-p0 \
+  --variant stage2-teacher-p300
 
 # After reviewing every generated command:
 ./scripts/submit_ablation_sweep.sh \
   --cluster narval \
   --account def-krallen \
+  --main-run qwen3_0_6b_probe_merge \
+  --output-root /home/taegyoem/scratch/llm-compression/outputs \
   --prefix qwen3_0_6b_ablation_r1 \
+  --variant untrained-p0 \
+  --variant stage2-teacher-p300 \
   --submit
 ```
 
-Every end-to-end pipeline evaluates the exact retained Stage 2 checkpoint into
+This minimum preview contains 133 jobs. Omit the `--variant` arguments to preview all five
+missing cells (335 jobs). The defaults use 18 Stage 2 and 16 Stage 3 chunks, with every job
+limited to one hour. Every pipeline evaluates the exact retained Stage 2 checkpoint into
 `evaluation/after_stage2`, then evaluates the recovered Stage 3 checkpoint into
-`evaluation/student`; the comparison does not retrain Stage 2. The SWM global-similarity
-selector comparison is produced by the baseline launcher with
-`--recovery same`. The 300-step probe is intentionally included, but unlike the other training
-stages it cannot resume within one threshold scan; if it exceeds 1:00 in practice, lower the
-calibration slice for that feasibility ablation or give it a separately approved longer limit.
+`evaluation/student`. The SWM global-similarity selector comparison is produced by the
+baseline launcher with `--recovery same`. The 300-step Stage 1 cells cannot resume within one
+threshold scan; the completed main timings establish whether they fit the one-hour limit.
 
 ## Outputs and reproducibility
 

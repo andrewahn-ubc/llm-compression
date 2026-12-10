@@ -24,6 +24,13 @@ Options:
   --output-root PATH         Must match LLMC_OUTPUT_ROOT used by run_stage.sh
   --after JOBID              Wait for a main-pipeline tail job (also permits a
                              layout that does not exist yet; Slurm only)
+  --matched-report           Run the report-critical comparison: raw naive
+                             drop plus SWM/XMerge/drop_control with identical
+                             Stage 2+3 recovery and final evaluation.
+                             Reuses the main run's teacher lm-eval results and
+                             implies --recovery same --evaluate recovered.
+  --teacher-results PATH     Reuse an existing teacher lm_eval directory rather
+                             than rebuilding and reevaluating the teacher
   --recovery MODE            none, xmerge-local, swm-lora, same, or all
                              (default: none)
                              xmerge-local: teacher-only Stage 2 reconstruction
@@ -32,7 +39,7 @@ Options:
   --evaluate MODE            none, raw, recovered, or all (default: none)
   --stage2-chunks N          Resume-safe Stage 2 jobs per recovery (default: 20)
   --stage2-max-steps N       Optimizer steps per Stage 2 job (default: 150)
-  --stage3-chunks N          Resume-safe Stage 3 jobs per recovery (default: 12)
+  --stage3-chunks N          Resume-safe Stage 3 jobs per recovery (default: 16)
   --stage3-max-steps N       Optimizer steps per Stage 3 job (default: 250)
   --lora-chunks N            Resume-safe SWM LoRA jobs (default: 4)
   --lora-max-steps N         Optimizer steps per LoRA job (default: 250)
@@ -55,11 +62,13 @@ suite_name="qwen3_0_6b_baselines"
 account="def-krallen"
 output_root=""
 after_job=""
+matched_report=0
+external_teacher_results=""
 recovery_mode="none"
 evaluate_mode="none"
 stage2_chunks=20
 stage2_max_steps=150
-stage3_chunks=12
+stage3_chunks=16
 stage3_max_steps=250
 lora_chunks=4
 lora_max_steps=250
@@ -115,6 +124,15 @@ while (($#)); do
     --after)
       [[ $# -ge 2 ]] || { echo "--after requires a Slurm job id" >&2; exit 2; }
       after_job="$2"
+      shift 2
+      ;;
+    --matched-report)
+      matched_report=1
+      shift
+      ;;
+    --teacher-results)
+      [[ $# -ge 2 ]] || { echo "--teacher-results requires a path" >&2; exit 2; }
+      external_teacher_results="$2"
       shift 2
       ;;
     --recovery)
@@ -193,6 +211,14 @@ if [[ "${cluster}" == "local" && -n "${after_job}" ]]; then
   echo "run the main pipeline locally first, then this launcher." >&2
   exit 2
 fi
+if ((matched_report)); then
+  if [[ "${recovery_mode}" != "none" || "${evaluate_mode}" != "none" ]]; then
+    echo "--matched-report cannot be combined with --recovery or --evaluate" >&2
+    exit 2
+  fi
+  recovery_mode="same"
+  evaluate_mode="recovered"
+fi
 case "${recovery_mode}" in
   none|xmerge-local|swm-lora|same|all) ;;
   *) echo "--recovery must be none, xmerge-local, swm-lora, same, or all" >&2; exit 2 ;;
@@ -241,6 +267,12 @@ elif [[ "${main_layout}" != /* ]]; then
   main_layout="${repo_root}/${main_layout}"
 fi
 
+if ((matched_report)) && [[ -z "${external_teacher_results}" ]]; then
+  external_teacher_results="${output_root}/${main_run}/evaluation/teacher/lm_eval"
+elif [[ -n "${external_teacher_results}" && "${external_teacher_results}" != /* ]]; then
+  external_teacher_results="${repo_root}/${external_teacher_results}"
+fi
+
 if [[ ! -f "${main_layout}" ]]; then
   if ((dry_run)) || [[ -n "${after_job}" ]]; then
     echo "warning: Stage 1 layout is not present yet: ${main_layout}" >&2
@@ -252,6 +284,16 @@ if [[ ! -f "${main_layout}" ]]; then
 elif ! grep -q '"removed_layers"' "${main_layout}" || ! grep -q '"spans"' "${main_layout}"; then
   echo "File is not a completed Stage 1 layout manifest: ${main_layout}" >&2
   exit 1
+fi
+
+if [[ -n "${external_teacher_results}" && ! -d "${external_teacher_results}" ]]; then
+  if ((dry_run)) || [[ -n "${after_job}" ]]; then
+    echo "warning: teacher lm-eval results are not present yet: ${external_teacher_results}" >&2
+  else
+    echo "Teacher lm-eval results not found: ${external_teacher_results}" >&2
+    echo "Complete the main evaluation or omit --teacher-results to evaluate it here." >&2
+    exit 1
+  fi
 fi
 
 if [[ "${cluster}" == "local" ]]; then
@@ -491,11 +533,26 @@ schedule_evaluation() {
   evaluation_tail="${previous}"
 }
 
-methods=(original naive_drop swm xmerge drop_control)
+methods=(naive_drop swm xmerge drop_control)
 build_ids=()
 raw_runs=()
 raw_layouts=()
 raw_models=()
+construction_ids=()
+
+# The report-critical matched suite reuses the already-completed teacher
+# evaluation from the main run. Other modes retain the standalone teacher
+# artifact and evaluation so the baseline suite can still run independently.
+teacher_build_id=""
+teacher_run="${suite_name}-raw-original"
+if [[ -z "${external_teacher_results}" ]]; then
+  submit_job "base-original" baseline "${after_job}" \
+    "run_name=${teacher_run}" \
+    "runtime.layout_path=${main_layout}" \
+    "baseline.method=original"
+  teacher_build_id="${submitted_job_id}"
+  construction_ids+=("${teacher_build_id}")
+fi
 
 # Construction is one method per job so an expensive SWM selector cannot make
 # the other artifacts incomplete. Independent methods may run concurrently.
@@ -508,32 +565,40 @@ for method in "${methods[@]}"; do
     "runtime.layout_path=${main_layout}" \
     "baseline.method=${method}"
   build_ids+=("${submitted_job_id}")
+  construction_ids+=("${submitted_job_id}")
   raw_runs+=("${raw_run}")
   raw_layouts+=("${raw_dir}/layout.json")
-  if [[ "${method}" == "original" ]]; then
-    raw_models+=("")
-  else
-    raw_models+=("${raw_dir}/model")
-  fi
+  raw_models+=("${raw_dir}/model")
 done
 
-need_teacher_eval=0
-if [[ "${evaluate_mode}" != "none" ]]; then
-  need_teacher_eval=1
-fi
 teacher_eval_tail=""
-teacher_results="${output_root}/${raw_runs[0]}/evaluation/result/lm_eval"
-if ((need_teacher_eval)); then
-  schedule_evaluation "${raw_runs[0]}" "__teacher__" "${build_ids[0]}" "" ""
+teacher_results="${external_teacher_results}"
+if [[ "${evaluate_mode}" != "none" && -z "${teacher_results}" ]]; then
+  teacher_results="${output_root}/${teacher_run}/evaluation/result/lm_eval"
+  schedule_evaluation "${teacher_run}" "__teacher__" "${teacher_build_id}" "" ""
   teacher_eval_tail="${evaluation_tail}"
 fi
 
-if [[ "${evaluate_mode}" == "raw" || "${evaluate_mode}" == "all" ]]; then
-  for ((index = 1; index < ${#methods[@]}; index++)); do
+if ((matched_report)); then
+  # Raw naive drop is the no-recovery lower bound. Recovering it would exactly
+  # duplicate drop_control: both start from the first block in every main-run
+  # span and use deterministic Stage 2+3 training with the same seed.
+  schedule_evaluation \
+    "${raw_runs[0]}" \
+    "${raw_models[0]}" \
+    "${build_ids[0]}" \
+    "" \
+    "${teacher_results}"
+elif [[ "${evaluate_mode}" == "raw" || "${evaluate_mode}" == "all" ]]; then
+  for ((index = 0; index < ${#methods[@]}; index++)); do
+    evaluation_dependency="${build_ids[index]}"
+    if [[ -n "${teacher_eval_tail}" ]]; then
+      evaluation_dependency="${evaluation_dependency}:${teacher_eval_tail}"
+    fi
     schedule_evaluation \
       "${raw_runs[index]}" \
       "${raw_models[index]}" \
-      "${build_ids[index]}:${teacher_eval_tail}" \
+      "${evaluation_dependency}" \
       "" \
       "${teacher_results}"
   done
@@ -545,7 +610,7 @@ recovered_progress=()
 recovered_tails=()
 
 if [[ "${recovery_mode}" == "xmerge-local" || "${recovery_mode}" == "all" ]]; then
-  xmerge_index=3
+  xmerge_index=2
   recovery_run="${suite_name}-xmerge-teacher-local"
   schedule_stage2 \
     "${recovery_run}" \
@@ -560,7 +625,7 @@ if [[ "${recovery_mode}" == "xmerge-local" || "${recovery_mode}" == "all" ]]; th
 fi
 
 if [[ "${recovery_mode}" == "swm-lora" || "${recovery_mode}" == "all" ]]; then
-  swm_index=2
+  swm_index=1
   recovery_run="${suite_name}-swm-lora"
   schedule_lora \
     "${recovery_run}" \
@@ -573,7 +638,11 @@ if [[ "${recovery_mode}" == "swm-lora" || "${recovery_mode}" == "all" ]]; then
 fi
 
 if [[ "${recovery_mode}" == "same" || "${recovery_mode}" == "all" ]]; then
-  for ((index = 1; index < ${#methods[@]}; index++)); do
+  recovery_start=0
+  if ((matched_report)); then
+    recovery_start=1
+  fi
+  for ((index = recovery_start; index < ${#methods[@]}; index++)); do
     method="${methods[index]}"
     recovery_run="${suite_name}-same-recovery-${method}"
     schedule_stage2 \
@@ -592,10 +661,14 @@ fi
 
 if [[ "${evaluate_mode}" == "recovered" || "${evaluate_mode}" == "all" ]]; then
   for ((index = 0; index < ${#recovered_runs[@]}; index++)); do
+    evaluation_dependency="${recovered_tails[index]}"
+    if [[ -n "${teacher_eval_tail}" ]]; then
+      evaluation_dependency="${evaluation_dependency}:${teacher_eval_tail}"
+    fi
     schedule_evaluation \
       "${recovered_runs[index]}" \
       "${recovered_models[index]}" \
-      "${recovered_tails[index]}:${teacher_eval_tail}" \
+      "${evaluation_dependency}" \
       "${recovered_progress[index]}" \
       "${teacher_results}"
   done
@@ -609,7 +682,7 @@ if [[ "${cluster}" == "local" ]]; then
   fi
   exit 0
 fi
-echo "baseline construction jobs: ${build_ids[*]}"
+echo "baseline construction jobs: ${construction_ids[*]}"
 if [[ -n "${teacher_eval_tail}" ]]; then
   echo "teacher evaluation tail: ${teacher_eval_tail}"
 fi

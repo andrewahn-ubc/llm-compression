@@ -41,10 +41,10 @@ stage1:
   threshold_grid: [0.05, 0.10, 0.15, 0.20, 0.30]
   target_removed_fractions: [0.20, 0.35]
   target_removed_layers: 6
-  probe_steps: 50
+  probe_steps: 300
   long_probe_steps: 300
   batch_size: 16
-  learning_rate: 1.0e-5
+  learning_rate: 1.0e-4
   training_dtype: float32
   loss: relative_hidden_state_mse
   input_mode: mixed
@@ -127,18 +127,23 @@ evaluation:
     - peak_gpu_memory
 
 ablations:
-  compression_targets: [0.20, 0.35]
-  axes:
-    selection_score:
-      - trained_probe
-      - untrained_merge
-      - swm_global_similarity
-    stage1_input_mode:
-      - mixed
-      - teacher
-    probe_steps: [50, 300]
-    stage2_loss:
-      - teacher_only
-      - fixed_lambda_0_5
-      - scheduled_lambda_1_to_0_5
-    stage3_enabled: [false, true]
+  reference:
+    run_name: qwen3_0_6b_probe_merge
+    probe_steps: 300
+    probe_learning_rate: 1.0e-4
+    stage1_input_mode: mixed
+    stage2_loss: scheduled_lambda_1_to_0_5
+  variants:
+    mixed-p50:
+      stage1.probe_steps: 50
+    teacher-input-p300:
+      stage1.input_mode: teacher
+    untrained-p0:
+      stage1.probe_steps: 0
+    stage2-teacher-p300:
+      stage2.lambda_policy: teacher_only
+    stage2-fixed05-p300:
+      stage2.lambda_policy: fixed_0_5
+  reused_evidence:
+    stage2_vs_stage3: each variant retains and evaluates both checkpoints
+    swm_global_similarity: produced by submit_baseline_pipeline.sh

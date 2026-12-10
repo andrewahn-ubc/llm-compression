@@ -16,6 +16,10 @@ Options:
   --stage1-chunks N      At most one threshold scan per job (default: 5)
   --stage2-chunks N      One merge group per job (default: 14)
   --stage3-chunks N      At most 250 global steps per job (default: 12; 0 skips)
+  --reuse-cache          Skip data/eval-data/teacher-cache jobs and start at Stage 1
+  --reuse-layout PATH    Skip preparation and Stage 1; recover this completed layout
+  --teacher-results PATH Reuse a completed teacher lm-eval directory instead of
+                         scheduling the teacher evaluation suite
   --evaluation-only      Submit only teacher, Stage 2, and Stage 3 evaluations
   --set KEY=VALUE        Apply an override to every stage; repeatable
   --dry-run              Print the job commands without submitting or running them
@@ -33,6 +37,9 @@ stage2_chunks=14
 stage3_chunks=12
 dry_run=0
 evaluation_only=0
+reuse_cache=0
+reuse_layout=""
+teacher_results=""
 global_overrides=()
 global_override_count=0
 
@@ -76,6 +83,20 @@ while (($#)); do
       stage3_chunks="$2"
       shift 2
       ;;
+    --reuse-cache)
+      reuse_cache=1
+      shift
+      ;;
+    --reuse-layout)
+      [[ $# -ge 2 ]] || { echo "--reuse-layout requires a path" >&2; exit 2; }
+      reuse_layout="$2"
+      shift 2
+      ;;
+    --teacher-results)
+      [[ $# -ge 2 ]] || { echo "--teacher-results requires a path" >&2; exit 2; }
+      teacher_results="$2"
+      shift 2
+      ;;
     --set)
       [[ $# -ge 2 ]] || { echo "--set requires KEY=VALUE" >&2; exit 2; }
       global_overrides+=("$2")
@@ -115,11 +136,45 @@ positive_integer "${stage2_chunks}" || { echo "--stage2-chunks must be positive"
 nonnegative_integer "${stage3_chunks}" || { echo "--stage3-chunks must be non-negative" >&2; exit 2; }
 positive_integer "${stage1_chunks}" || { echo "--stage1-chunks must be positive" >&2; exit 2; }
 [[ -n "${account}" ]] || { echo "--account cannot be empty" >&2; exit 2; }
+if ((evaluation_only)) && { ((reuse_cache)) || [[ -n "${reuse_layout}" ]]; }; then
+  echo "--evaluation-only cannot be combined with --reuse-cache or --reuse-layout" >&2
+  exit 2
+fi
 
 if [[ "${config_path}" != /* ]]; then
   config_path="${repo_root}/${config_path}"
 fi
 [[ -f "${config_path}" ]] || { echo "Config not found: ${config_path}" >&2; exit 1; }
+
+if [[ -n "${reuse_layout}" && "${reuse_layout}" != /* ]]; then
+  reuse_layout="${repo_root}/${reuse_layout}"
+fi
+if [[ -n "${reuse_layout}" && ! -f "${reuse_layout}" ]]; then
+  if ((dry_run)); then
+    echo "warning: reused Stage 1 layout is not present yet: ${reuse_layout}" >&2
+  else
+    echo "Completed Stage 1 layout not found: ${reuse_layout}" >&2
+    exit 1
+  fi
+elif [[ -n "${reuse_layout}" ]] && {
+  ! grep -q '"removed_layers"' "${reuse_layout}" ||
+    ! grep -q '"spans"' "${reuse_layout}"
+}; then
+  echo "File is not a completed Stage 1 layout manifest: ${reuse_layout}" >&2
+  exit 1
+fi
+
+if [[ -n "${teacher_results}" && "${teacher_results}" != /* ]]; then
+  teacher_results="${repo_root}/${teacher_results}"
+fi
+if [[ -n "${teacher_results}" && ! -d "${teacher_results}" ]]; then
+  if ((dry_run)); then
+    echo "warning: reused teacher lm-eval directory is not present yet: ${teacher_results}" >&2
+  else
+    echo "Completed teacher lm-eval directory not found: ${teacher_results}" >&2
+    exit 1
+  fi
+fi
 if [[ "${cluster}" == "local" ]]; then
   # shellcheck source=lib/local_backend.sh
   source "${repo_root}/scripts/lib/local_backend.sh"
@@ -144,6 +199,9 @@ submit_job() {
       for local_override in "${global_overrides[@]}"; do
         local_command+=(--set "${local_override}")
       done
+    fi
+    if [[ -n "${reuse_layout}" ]]; then
+      local_command+=(--set "runtime.layout_path=${reuse_layout}")
     fi
     for local_override in "$@"; do
       local_command+=(--set "${local_override}")
@@ -173,6 +231,9 @@ submit_job() {
       sbatch_command+=(--set "${override}")
     done
   fi
+  if [[ -n "${reuse_layout}" ]]; then
+    sbatch_command+=(--set "runtime.layout_path=${reuse_layout}")
+  fi
   # Per-job routing comes last so a broad global override cannot redirect a
   # teacher evaluation, collapse component sharding, or defeat chunk limits.
   for override in "$@"; do
@@ -195,19 +256,23 @@ submit_job() {
 
 previous=""
 if ((!evaluation_only)); then
-  submit_job prepare prepare-data "${previous}"
-  previous="${last_job_id}"
-  submit_job evaldata prepare-eval-data "${previous}"
-  previous="${last_job_id}"
-  submit_job teacher cache-teacher "${previous}"
-  previous="${last_job_id}"
-  for ((chunk = 0; chunk < stage1_chunks; chunk++)); do
-    submit_job "stage1-$((chunk + 1))" stage1 "${previous}" \
-      "runtime.chunk_index=${chunk}" \
-      "runtime.num_chunks=${stage1_chunks}" \
-      "runtime.max_thresholds_this_job=1"
-    previous="${last_job_id}"
-  done
+  if [[ -z "${reuse_layout}" ]]; then
+    if ((!reuse_cache)); then
+      submit_job prepare prepare-data "${previous}"
+      previous="${last_job_id}"
+      submit_job evaldata prepare-eval-data "${previous}"
+      previous="${last_job_id}"
+      submit_job teacher cache-teacher "${previous}"
+      previous="${last_job_id}"
+    fi
+    for ((chunk = 0; chunk < stage1_chunks; chunk++)); do
+      submit_job "stage1-$((chunk + 1))" stage1 "${previous}" \
+        "runtime.chunk_index=${chunk}" \
+        "runtime.num_chunks=${stage1_chunks}" \
+        "runtime.max_thresholds_this_job=1"
+      previous="${last_job_id}"
+    done
+  fi
 
   for ((chunk = 0; chunk < stage2_chunks; chunk++)); do
     submit_job "stage2-$((chunk + 1))" stage2 "${previous}" \
@@ -247,9 +312,13 @@ submit_evaluation_suite() {
   local model_path="$2"
   local output_subdir="$3"
   local include_summary="$4"
+  local reused_teacher_results="$5"
   local routing=("evaluation.output_subdir=${output_subdir}")
   if [[ -n "${model_path}" ]]; then
     routing+=("runtime.model_path=${model_path}")
+  fi
+  if [[ -n "${reused_teacher_results}" ]]; then
+    routing+=("evaluation.teacher_harness_results=${reused_teacher_results}")
   fi
 
   submit_job "${label_prefix}-perplexity" evaluate "${previous}" \
@@ -291,10 +360,14 @@ submit_evaluation_suite() {
   fi
 }
 
-submit_evaluation_suite teacher __teacher__ teacher 0
-submit_evaluation_suite stage2 __stage2__ after_stage2 1
+if [[ -z "${teacher_results}" ]]; then
+  submit_evaluation_suite teacher __teacher__ teacher 0 ""
+else
+  echo "reusing teacher evaluation: ${teacher_results}" >&2
+fi
+submit_evaluation_suite stage2 __stage2__ after_stage2 1 "${teacher_results}"
 if ((stage3_chunks)); then
-  submit_evaluation_suite eval "" student 1
+  submit_evaluation_suite eval "" student 1 "${teacher_results}"
 fi
 if [[ "${cluster}" == "local" ]]; then
   if ((dry_run)); then
